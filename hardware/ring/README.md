@@ -9,6 +9,7 @@ Prototype architecture: the Juicer power board carries two encapsulated mains su
 | [Electrical interface](variants/rpi02w_cm3/README.md) | Pin assignments, load budget, device and firmware requirements |
 | [Board definitions](boards.md) | Clicker and Juicer circuits, connectors, and PCB targets |
 | [Assembly BOM](bom.md) | Parts, quantities, and 300 × 150 mm enclosure harness estimates |
+| [Desktop testbench](cad/testbench/README.md) | Fusion assembly, print quantities, and foot fasteners |
 
 ## Wiring
 
