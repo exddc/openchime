@@ -60,8 +60,8 @@ PSU12 isolates the 12 V bus from mains. The strike takes power from this bus thr
 | PSU12 outputs | +V feeds the strike fuse F1 and the buck input in parallel. −V is the common DC return. |
 | F1, 1 A fast fuse in a PCB holder | PSU12 +V to 12V_FUSED at JY4 |
 | F2, 500 mA hold PTC | 5 V rail to JD-VCC at JY3 |
-| C3, 100 µF | JD-VCC at JY3 to the 5 V return |
-| LED1 with R1, 1 kΩ | 5 V rail to the 5 V return; service indicator |
+| C3, 100 µF | JD-VCC at JY3 to the common DC return |
+| LED1 with R1, 1 kΩ | 5 V rail to the common DC return; service indicator |
 | JP1 | Single bond between PE and common DC return. JY4 12V_RTN runs directly to PSU12 −V, separate from the Pi return trace. |
 
 ### On-board 5 V regulator
@@ -92,3 +92,5 @@ Provisional layout targets, subject to insulation coordination for the installat
 JP1 makes both DC rails earth-referenced. Use the paired strike supply and return conductors for coil current. Keep the gate contact at JOUT2 potential-free. Protective extra-low voltage (PELV) classification depends on the complete assembly. Check ground drop at the Pi and Clicker while switching the strike.
 
 F2 protects the relay-coil branch. JY1 and JY2 lack individual overcurrent protection. Coordinate their wiring and connectors with U5’s fault current and assess input protection for U5. Verify that F1 clears a strike-cable short against PSU12’s hiccup response with the electronics connected. Verify F0 and both chassis bonds before mains operation.
+
+A shorted high-side switch in U5 can put 12 V onto the 5 V loads. U5’s internal overvoltage protection cannot disconnect that fault. Before release, select independent output protection that disconnects the loads or clears a coordinated fuse. Verify the maximum load voltage and fault response on a dummy load before connecting the Pi.
