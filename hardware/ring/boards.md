@@ -34,47 +34,61 @@ Protection remains unqualified: the [PESD5V0S1BA](https://assets.nexperia.com/do
 
 ## Juicer power board
 
-The Juicer distributes mains to two encapsulated supplies and low voltage to the loads. Class II describes the supply modules, not the complete assembly with its protective-earth (PE) bond.
+PSU12 isolates the 12 V bus from mains. The strike takes power from this bus through F1. The AP63300 (U5) and its eight surface-mount passives form the 5 V supply for JY1–JY3 directly on the Juicer PCB. The Class II rating applies to PSU12. The enclosure has its own protective-earth (PE) bonds.
 
 | Element | Specification |
 | --- | --- |
 | JAC | 3-pole PCB screw terminal, 7.5 mm pitch or wider, ≥ 300 V / 16 A, accepts 1.5 mm²: L, N, PE |
 | F0 | 5 × 20 mm PCB fuse holder with cover; fuse T 2 A, 250 V, in L |
 | RV1 | Metal-oxide varistor S14K275 across L and N after F0; fit for exposed installations |
-| PSU5 | Mean Well IRM-30-5, PCB pins, 5 V / 6 A |
+| U5 | Diodes Incorporated AP63300WU-7, TSOT26 synchronous buck regulator, configured for 5 V at up to 3 A |
 | PSU12 | Mean Well IRM-30-12, PCB pins, 12 V / 2.5 A |
 | PE1 | Plated M4 mounting hole on the PE track, fastened to a metal standoff of the backplate with a serrated washer |
 | PE_FRONT | Ring-terminal pad on the PE track for the front-plate bond |
-| JP1 | 0 Ω link from the PE track to the 5 V return; fitted |
+| JP1 | 0 Ω link from the PE track to the common DC return; fitted |
 | JY1 | 5V_PI, GND_PI; 2-circuit, ≥ 5 A per contact, 20 AWG |
 | JY2 | 5V_AMP, GND_AMP |
 | JY3 | JD-VCC, GND_RLY; JD-VCC through F2 |
 | JY4 | 12V_FUSED, 12V_RTN; 12V_FUSED through F1 |
-| Board | About 160 × 90 mm on metal standoffs; mains section under a clip-on insulating cover |
+| Board | Prototype layout target ≤ 120 × 90 mm. Confirm outline, M4 mounts and terminal access against the backplate and bench. Cover the mains section. |
 
 | Component | Connection |
 | --- | --- |
 | F0 | JAC L to the fused L node |
 | RV1 | Fused L node to N |
-| PSU5, PSU12 | AC/L to the fused L node; AC/N to N |
-| PSU5 outputs | +V to the 5 V rail; -V to the 5 V return |
-| PSU12 outputs | +V to F1; -V to 12V_RTN at JY4; not connected to the 5 V return |
+| PSU12 input | AC/L to fused L, AC/N to N |
+| PSU12 outputs | +V feeds the strike fuse F1 and the buck input in parallel. −V is the common DC return. |
 | F1, 1 A fast fuse in a PCB holder | PSU12 +V to 12V_FUSED at JY4 |
 | F2, 500 mA hold PTC | 5 V rail to JD-VCC at JY3 |
 | C3, 100 µF | JD-VCC at JY3 to the 5 V return |
 | LED1 with R1, 1 kΩ | 5 V rail to the 5 V return; service indicator |
-| JP1 | PE track to the 5 V return, single point |
+| JP1 | Single bond between PE and common DC return. JY4 12V_RTN runs directly to PSU12 −V, separate from the Pi return trace. |
+
+### On-board 5 V regulator
+
+Use the manufacturer's 5 V circuit with the Juicer reference designators below. R2 and R3 set the nominal output to 0.8 V × (1 + 158 / 30.1) = 5.00 V. [AP63300 datasheet, Figure 1 and Table 1](https://www.diodes.com/datasheet/download/AP63300_AP63301.pdf)
+
+| Juicer components | Connections |
+| --- | --- |
+| U5 input and C4 | VIN (pin 3) and EN (pin 2) to PSU12 +V for automatic startup. GND (pin 4) to common return. Place C4 (10 µF) across VIN and GND. |
+| C5 | 100 nF bootstrap capacitor between BST (pin 6) and SW (pin 5). |
+| L1 and C6, C7 | SW to L1 (6.8 µH). The other end of L1 is the regulated 5 V rail. Connect C6 and C7 (22 µF each) in parallel from that rail to common return. |
+| R2, R3 and C8 | R2 (158 kΩ) from the regulated rail to FB (pin 1). R3 (30.1 kΩ) from FB to GND. C8 (47 pF) across R2. |
+
+Keep C4 against pins 3 and 4 to minimize the switching-current loop. Place C5 and L1 next to SW and keep the SW copper short. Sense 5 V at C6/C7 and route the sense trace away from SW and L1 to the feedback components beside FB. Use VIN and ground copper with thermal vias inside the low-voltage area. The manufacturer recommends 2 oz outer copper for 3 A. Confirm the copper weight and available cooling when laying out the board. [AP63300 layout, Figure 39](https://www.diodes.com/datasheet/download/AP63300_AP63301.pdf#page=19)
+
+### Board layout and protection
 
 Provisional layout targets, subject to insulation coordination for the installation, applicable product standard, altitude, pollution degree, and material group:
 
 | Rule | Value |
 | --- | --- |
-| Creepage and clearance, mains to low voltage and mains to PE | At least 6 mm on the board, with a milled slot under each module between its AC and DC pins |
-| Board material | FR4 with CTI of 175 or better; no low-voltage copper under the module primary side |
+| Creepage and clearance, mains to low voltage and mains to PE | At least 6 mm on the board, with a milled slot under PSU12 between its AC and DC pins |
+| Board material | FR4 with CTI of 175 or better; no low-voltage copper under the PSU12 primary side |
 | Mains copper | 1 mm track width or more at 35 µm for 2 A; keep-out to the board edge of 3 mm or more |
-| Cover | Clip-on insulating cover over JAC, F0, RV1, and the module primaries; removable only with the enclosure open |
+| Cover | Clip-on insulating cover over JAC, F0, RV1, and the PSU12 primary; removable only with the enclosure open |
 | Marking | Mains section outlined and labelled on the silkscreen; fuse rating printed beside F0 |
 
-The 12 V return connects only to JY4 and the strike. JP1 bonds the 5 V return to PE, so this rail is not safety extra-low voltage (SELV); [PELV classification](https://psu.deltaww.com/en/industry-know-how/what-is-the-difference-between-selv-pelv-and-es1-in-ac-dc-power-supplies) depends on the assembly assessment and applicable standard. Clicker JC1 GND shares the board return through the Pi; assess shared-current voltage drops during layout.
+JP1 makes both DC rails earth-referenced. Use the paired strike supply and return conductors for coil current. Keep the gate contact at JOUT2 potential-free. Protective extra-low voltage (PELV) classification depends on the complete assembly. Check ground drop at the Pi and Clicker while switching the strike.
 
-The 6 A rating leaves each 5 V branch unprotected. Coordinate protection with the J8 contact, harness, connectors, and supply fault response before energizing an assembled prototype. Fuse and PE-path verification remain open.
+F2 protects the relay-coil branch. JY1 and JY2 lack individual overcurrent protection. Coordinate their wiring and connectors with U5’s fault current and assess input protection for U5. Verify that F1 clears a strike-cable short against PSU12’s hiccup response with the electronics connected. Verify F0 and both chassis bonds before mains operation.

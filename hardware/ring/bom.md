@@ -19,7 +19,6 @@ Prototype BOM for a 300 × 150 mm enclosure; depth and mechanical parts remain o
 | JUICER | 1 | Ring Juicer power board, custom PCB, [definition](boards.md) | Per components | Schematic and layout pending |
 | SW1–SWn | n | Kailh BOX tactile, MX stem, 3-pin plate mount; IP56 and dry-contact rating required | Verify | Family selected; exact variant pending |
 | KC1–KCn | n | MX-compatible relegendable keycap, 1u or 2u | Verify UV stability | Part pending enclosure design |
-| PSU5 | 1 | Mean Well IRM-30-5, PCB pins, 5 V / 6 A, Class II | -30 to +85 °C; apply datasheet derating | Selected; on the Juicer |
 | PSU12 | 1 | Mean Well IRM-30-12, PCB pins, 12 V / 2.5 A, Class II | -30 to +85 °C; apply datasheet derating | Selected; on the Juicer |
 
 ## Clicker contents
@@ -48,13 +47,22 @@ Resistors are 1%, at least 0.25 W or 0603 at 0.1 W where marked SMD. Electrolyti
 | FH1 / F1 | 1 | 5 × 20 mm PCB fuse holder; fuse 1 A fast, rated ≥ 32 V DC |
 | F2 | 1 | 500 mA hold-current PTC, rated ≥ 16 V; exact part pending relay module qualification |
 | C3 | 1 | 100 µF electrolytic |
+| U5 | 1 | Diodes Incorporated AP63300WU-7, TSOT26, 3 A synchronous buck IC |
+| L1 | 1 | 6.8 µH shielded power inductor. Prototype candidate Bourns SRP7050TA-6R8M, rated 5.5 A, saturation current 8.5 A. |
+| C4 | 1 | 10 µF, ≥ 25 V X7R ceramic, input. Verify ripple-current capability above 1.5 A RMS at 500 kHz for the 3 A design load. [U5 datasheet, §12](https://www.diodes.com/datasheet/download/AP63300_AP63301.pdf#page=18) |
+| C5 | 1 | 100 nF, ≥ 16 V X7R ceramic, bootstrap |
+| C6, C7 | 2 | 22 µF each, ≥ 16 V X7R ceramic, local 5 V output |
+| C8 | 1 | 47 pF C0G ceramic, feed-forward |
+| R2 / R3 | 1 each | 158 kΩ / 30.1 kΩ, 1%, 0603 SMD, feedback divider |
 | LED1 / R1 | 1 each | Green SMD LED and 1 kΩ |
-| JP1 | 1 | 0 Ω link or solder jumper |
+| JP1 | 1 | Fitted 0 Ω link or solder jumper, common DC return to PE |
 | JY1 | 1 | 2-circuit terminal, ≥ 5 A per contact, 20 AWG |
 | JY2–JY4 | 3 | 2-circuit terminals, ≥ 3 A per contact, 22 AWG |
 | PE1 | 1 set | Plated M4 hole, metal standoff, serrated washer; ring terminal pad for the front-plate bond |
 | Cover | 1 | Clip-on insulating cover over the mains section, 94V-0 |
 | Standoffs | 4 | M4 metal standoffs to backplate; one is PE1 |
+
+Allow about €5 in parts for one 5 V stage (U5, L1, C4–C8 and R2–R3), excluding shipping and assembly. This is a prototype estimate. Confirm stock, inductor losses and effective ceramic capacitance at operating voltage before ordering. [Regulator](https://www.digikey.de/de/products/detail/diodes-incorporated/AP63300WU-7/10491510) · [Inductor](https://www.digikey.de/en/products/detail/bourns-inc/SRP7050TA-6R8M/5429693)
 
 ## Off-board passives and interconnect
 
