@@ -4,15 +4,15 @@ Pin assignments and operating requirements. The Clicker key board and the Juicer
 
 ## Power architecture
 
-The installation cable terminates on the Juicer inside a partitioned mains compartment. Two encapsulated modules supply the loads; the Pi generates 3.3 V.
+The installation cable terminates on the Juicer inside a partitioned mains compartment. One isolated 12 V mains module supplies the strike and a 5 V buck converter. The Pi generates 3.3 V.
 
 | Rail | Source | Consumers |
 | --- | --- | --- |
-| 5 V | PSU5 on the Juicer, Mean Well IRM-30-5, 5 V / 6 A | Pi through J8 pin 2, U1 amplifier, U3 relay coils through F2 |
-| 12 V | PSU12 on the Juicer, Mean Well IRM-30-12, 12 V / 2.5 A | Strike through F1 and relay contact 1; headroom reserved for a later infrared array |
+| 5 V | AP63300WU-7 and passives on the Juicer, 5 V / 3 A design target | Pi through J8 pin 2, U1 amplifier, U3 relay coils through F2 |
+| 12 V | PSU12 on the Juicer, Mean Well IRM-30-12, 12 V / 2.5 A | U5 input, strike through F1 and relay contact 1, allowance for a later infrared array |
 | 3.3 V | Pi onboard regulator | Camera, U2 microphone, U3 relay logic, U6 sensor, Clicker button pull-ups |
 
-[IRM-30 ratings and derating curves](https://www.meanwell.com/Upload/PDF/IRM-30/IRM-30-SPEC.PDF) apply to each module. The Juicer distributes 5 V radially; logic grounds provide additional return paths. JP1 bonds the 5 V return to protective earth (PE). The 12 V return connects only to the strike circuit.
+The Juicer distributes 5 V radially. U5 shares its input and output ground. The strike has a dedicated return conductor to PSU12 −V, with one bond from common DC return to protective earth (PE) at JP1.
 
 Mains layout and protective bonding are defined in [boards.md](../../boards.md). A qualified electrician terminates the three-core 1.5 mm² installation cable through a strain-relieved IP68 gland under an approved upstream protection plan. Provisionally assume a 10 A breaker and a 30 mA residual-current device; the electrical assessment confirms suitability.
 
@@ -51,7 +51,7 @@ gpio=17,27,22,23=ip,pu
 gpio=5,6=op,dh
 ```
 
-Relay states during power sequencing remain unverified; module qualification must cover startup, shutdown, and loss of either supply.
+Relay states during power sequencing remain unverified; qualify startup, shutdown, loss of the 12 V bus, and a 5 V converter fault.
 
 Reserve pins 7 (GPIO4) and 36 (GPIO16) for audio-overlay compatibility. Leave pins 27 and 28 unwired; the camera uses that I2C interface. The bench console uses pins 8 and 10 on the mini-UART, because Bluetooth stays enabled and owns the PL011. Pins 4 and 32 and the remaining ground pins are free.
 
@@ -82,7 +82,7 @@ Separate microphone and speaker ports by at least 100 mm. Decouple the speaker m
 | Gate | U3 COM2/NO2 to JOUT2, potential-free contact; design limit 30 V DC / 1 A, pulse 0.5–1 s. |
 | Environment | U6 SHT40 at I2C1 address 0x44, beside the camera window; VIN from 3.3 V, breakout 3V output unconnected. |
 
-The strike draws nominally 280 mA at 12 V (43 Ω); require 11–13 V at the energized coil. Size the strike cable for supply tolerance, fuse, contact, and cable drop ([manufacturer electrical data](https://dach.assaabloy.com/de/en/downloadportal/download/435-model-118?inline=1)).
+The standard 118---------A71 has two coil terminals and draws 280 mA at 12 V DC (43 Ω). ASSA ABLOY specifies the voltage across these terminals and gives no floating-supply requirement. This design assumes a dedicated strike pair powered only by the Juicer. Require 11–13 V at the energized coil after fuse, contact and cable losses. [Installation instructions, p. 2](https://dach.assaabloy.com/de/de/downloadportal/download/217968-pk-operating-manual-for-electric-strike-118-128-138?inline=1) · [Electrical data, pp. 6–8](https://dach.assaabloy.com/de/en/downloadportal/download/435-model-118?inline=1)
 
 ## Power budget
 
@@ -97,9 +97,13 @@ No load or temperature measurements exist. Values below are planning inputs, not
 | 3.3 V: button pull-ups | 1.32 mA nominal; 1.40 mA at +5% supply and -1% resistance, excluding internal pulls |
 | Other loads | Include microphone, relay inputs, sensor, indicator, and regulator losses in measurements |
 | 12 V: strike | 0.28 A nominal; verify cold coil; 0.5 A reserved for future infrared |
-| Mains inrush | 45 A typical cold-start per module at 230 V; verify both modules against F0 |
+| Mains inrush | PSU12 draws 45 A typical at cold start on 230 V AC. Check F0’s time-current characteristic. |
 
-Measure combined 5 V demand before claiming margin against PSU5's 6 A rating. Apply the manufacturer's voltage, temperature, and altitude derating at the measured module ambient.
+At the 5 V / 3 A design load, assume 90% buck efficiency for planning. PSU12 would deliver 16.7 W to the buck, including 1.7 W of conversion loss. The strike adds 3.36 W, bringing the total to 20.0 W. With the future infrared load, allow 26.0 W (2.17 A at 12 V). Compare this with PSU12’s 30 W rating after temperature and altitude derating. [PSU12 datasheet](https://www.meanwell.com/Upload/PDF/IRM-30/IRM-30-SPEC.PDF)
+
+Start bench qualification with a current-limited 12 V source and a dummy load. Measure the 5 V setpoint, ripple, efficiency and load-step response through 3 A. Repeat at the highest planned enclosure temperature and check L1 temperature and U5 junction-temperature margin. [AP63300 operating limits](https://www.diodes.com/datasheet/download/AP63300_AP63301.pdf#page=5)
+
+C6/C7 provide 44 µF nominal locally. The amplifier’s C1 and the relay branch’s C3 add another 570 µF through the harness and branch protection. Test cold startup and load-step recovery again with the full harness and Pi connected. Scope the rail at U5’s output capacitors and at J8 while streaming video, playing audio and pulsing the strike. After startup, require more than 4.8 V at J8 throughout those load changes. Check for resets or sustained ringing and verify 11–13 V at the energized coil. [Pi voltage guidance](https://www.raspberrypi.com/documentation/computers/config_txt.html#monitoring-voltage) Capture VIN at U5 during strike release with D1 fitted at the coil and the intended strike cable installed. Include the infrared allowance in the hot load test.
 
 For a sinusoidal PCM signal, the [MAX98357A datasheet](https://www.analog.com/media/en/technical-documentation/data-sheets/MAX98357A-MAX98357B.pdf) gives output level as input dBFS + 2.1 dB + gain.
 
@@ -150,7 +154,7 @@ The planning envelope is 300 mm high × 150 mm wide; depth and mounting position
 | [Adafruit 3351](https://www.adafruit.com/product/3351) | 70 × 30 × 17 mm; vertical long axis; decoupled mounting; verify against the purchased unit |
 | Relay module | Reserve 55 × 45 × 22 mm provisionally; qualification open |
 | Clicker key board | About 50 × 130 mm behind the lower face on M3 standoffs from the front plate; switch cutouts, gasket sheet, and keycap clearance pending enclosure design |
-| Juicer power board | About 160 × 90 mm on metal standoffs inside the rear mains compartment; 30 mm module height plus cover |
+| Juicer power board | Target ≤ 120 × 90 mm inside the rear mains compartment. PSU12 body 69.5 × 39 × 24 mm. Reserve adjacent low-voltage PCB area for U5, L1 and the feedback and filter components. Allow for standoffs and mains cover. Final outline and mount positions depend on PCB layout. |
 | U6 sensor | 25.4 × 17.8 mm beside the camera window |
 | Entries | One IP68 M20 gland for mains, two M16 glands for strike and gate; PTFE vent M12 |
 
