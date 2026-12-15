@@ -219,6 +219,7 @@ test_s16powerlog_fd_close() {
 
     local pid
     pid="$(cat "$pidfile")"
+    pkill -P "$pid" 2>/dev/null || true
     kill "$pid" 2>/dev/null || true
     echo "[test-init-scripts] PASS: S16powerlog closed FDs promptly"
 }

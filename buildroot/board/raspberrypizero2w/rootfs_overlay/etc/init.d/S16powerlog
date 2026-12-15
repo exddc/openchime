@@ -61,7 +61,10 @@ start() {
         return 0
     fi
     mkdir -p "$(dirname "$PIDFILE")"
-    monitor </dev/null >/dev/null 2>&1 &
+    (
+        exec </dev/null >/dev/null 2>&1
+        monitor
+    ) &
     echo $! > "$PIDFILE"
     echo "OK"
 }
