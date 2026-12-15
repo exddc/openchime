@@ -117,7 +117,7 @@ bool GetInterfaceIPv4(const std::string &interface_name, struct in_addr *address
     }
 
     bool found = false;
-    struct in_addr fallback{};
+    in_addr fallback{};
     bool fallback_set = false;
 
     for (struct ifaddrs *it = addrs; it != nullptr; it = it->ifa_next) {
@@ -415,7 +415,7 @@ bool MdnsResponder::Start() {
     setsockopt(socket_fd_, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse));
 #endif
 
-    struct sockaddr_in bind_addr{};
+    sockaddr_in bind_addr{};
     bind_addr.sin_family = AF_INET;
     bind_addr.sin_port = htons(configured_port_);
     bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -427,7 +427,7 @@ bool MdnsResponder::Start() {
     }
 
     if (configured_port_ == 0) {
-        struct sockaddr_in actual{};
+        sockaddr_in actual{};
         socklen_t actual_len = sizeof(actual);
         if (getsockname(socket_fd_, reinterpret_cast<struct sockaddr *>(&actual), &actual_len) != 0) {
             logger_.Error("webd", "mDNS getsockname failed");
@@ -440,7 +440,7 @@ bool MdnsResponder::Start() {
     }
 
     if (configured_port_ == kMdnsPort) {
-        struct ip_mreq mreq{};
+        ip_mreq mreq{};
         mreq.imr_multiaddr.s_addr = inet_addr(kMdnsGroup);
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
         if (setsockopt(socket_fd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) != 0) {
@@ -490,7 +490,7 @@ void MdnsResponder::WaitForRetry(int timeout_ms) {
         if (remaining == 0) {
             return;
         }
-        struct pollfd pfd{};
+        pollfd pfd{};
         pfd.fd = wakeup_pipe_[0];
         pfd.events = POLLIN;
         const int rc = poll(&pfd, 1, remaining);
@@ -513,7 +513,7 @@ void MdnsResponder::Run() {
     logger_.Info("webd", "mDNS responder started for " + fqdn);
 
     bool has_cached_answer = false;
-    struct in_addr cached_ip{};
+    in_addr cached_ip{};
     std::vector<uint8_t> cached_answer;
     auto last_ip_refresh = std::chrono::steady_clock::now();
     auto last_announce = std::chrono::steady_clock::now();
@@ -524,7 +524,7 @@ void MdnsResponder::Run() {
         bool ip_changed = false;
 
         if (!has_cached_answer || now - last_ip_refresh >= kIpRefreshInterval) {
-            struct in_addr ip_addr{};
+            in_addr ip_addr{};
             std::string ip_error;
             if (!GetInterfaceIPv4(interface_name_, &ip_addr, &ip_error)) {
                 has_cached_answer = false;
@@ -552,7 +552,7 @@ void MdnsResponder::Run() {
         }
 
         if (configured_port_ == kMdnsPort && (!announced || ip_changed || now - last_announce >= kAnnounceInterval)) {
-            struct sockaddr_in multicast_addr{};
+            sockaddr_in multicast_addr{};
             multicast_addr.sin_family = AF_INET;
             multicast_addr.sin_port = htons(kMdnsPort);
             multicast_addr.sin_addr.s_addr = inet_addr(kMdnsGroup);
@@ -580,7 +580,8 @@ void MdnsResponder::Run() {
                 continue;
             }
             logger_.Error("webd", "mDNS poll failed");
-            break;
+            WaitForRetry(1000);
+            continue;
         }
 
         if ((pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
@@ -603,7 +604,7 @@ void MdnsResponder::Run() {
         }
 
         std::array<uint8_t, 1500> request_buffer{};
-        struct sockaddr_in source_addr{};
+        sockaddr_in source_addr{};
         socklen_t source_len = sizeof(source_addr);
         const ssize_t bytes = recvfrom(socket_fd_, request_buffer.data(), request_buffer.size(), 0,
                                        reinterpret_cast<struct sockaddr *>(&source_addr), &source_len);
@@ -620,6 +621,7 @@ void MdnsResponder::Run() {
                reinterpret_cast<struct sockaddr *>(&source_addr), source_len);
     }
 
+    running_.store(false);
     logger_.Info("webd", "mDNS responder stopped");
 }
 

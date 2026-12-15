@@ -135,7 +135,7 @@ TEST_SUITE("mdns") {
     }
 
     TEST_CASE("BuildAnswerPacket encodes authoritative A record response") {
-        struct in_addr ip{};
+        in_addr ip{};
         REQUIRE(inet_pton(AF_INET, "192.168.1.42", &ip) == 1);
 
         const std::vector<uint8_t> packet = oc::mdns::detail::BuildAnswerPacket("chime.local", ip);
