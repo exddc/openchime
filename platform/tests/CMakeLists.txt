@@ -26,6 +26,7 @@ if(OC_BUILD_HTTP)
     json_test.cpp
     http_parse_test.cpp
     http_router_test.cpp
+    mdns_test.cpp
     product_route_test.cpp
     static_files_test.cpp
     tls_server_test.cpp
