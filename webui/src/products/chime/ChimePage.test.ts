@@ -401,4 +401,93 @@ describe("ChimePage", () => {
 
     unmount(app);
   });
+
+  test("allows retrying apply without re-editing after an apply failure", async () => {
+    let saveCalls = 0;
+    const messages: Array<{ text: string; isError: boolean }> = [];
+
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = (
+        init?.method ?? (input instanceof Request ? input.method : "GET")
+      ).toUpperCase();
+
+      if (url.includes("/api/v1/config/core") && method === "POST") {
+        saveCalls += 1;
+        return jsonResponse({
+          ...baseCoreConfig({ wifi_ssid: "labnet-updated" }),
+          apply: {
+            job_id: saveCalls,
+            state: saveCalls === 1 ? "running" : "succeeded",
+          },
+        });
+      }
+      if (url.includes("/api/v1/config/core") && method === "GET") {
+        if (saveCalls === 1) {
+          return jsonResponse({
+            ...baseCoreConfig({ wifi_ssid: "labnet-updated" }),
+            apply: {
+              job_id: 1,
+              state: "failed",
+              error: "network restart failed",
+            },
+          });
+        }
+        return jsonResponse(baseCoreConfig());
+      }
+      if (url.includes("/api/v1/mqtt/topics")) {
+        return jsonResponse({ topics: [] });
+      }
+      if (url.includes("/api/v1/ring/sounds")) {
+        return jsonResponse({ sounds: [], selected_sound: "" });
+      }
+      return jsonResponse({ error: `unexpected ${url}` }, 404);
+    };
+
+    const target = document.createElement("div");
+    document.body.append(target);
+    const app = mount(ChimePage, {
+      target,
+      intro: false,
+      props: {
+        messageText: "",
+        messageIsError: false,
+        setMessage: (text: string, isError = false) => {
+          messages.push({ text, isError });
+        },
+        onLoadFailed: () => {},
+      },
+    });
+
+    const ssidInput = await waitFor(() => {
+      const el = target.querySelector("#wifi_ssid") as HTMLInputElement;
+      return el && !el.disabled && el.value === "labnet" ? el : null;
+    });
+    setInputValue(ssidInput, "labnet-updated");
+
+    requireButton(target, "Save & Apply").click();
+    flushSync();
+
+    await waitFor(() =>
+      messages.some(
+        (entry) =>
+          entry.isError && entry.text.includes("network restart failed"),
+      ),
+    );
+    const retryBtn = await waitFor(() => buttonByLabel(target, "Retry Apply"));
+    expect(retryBtn.disabled).toBe(false);
+
+    retryBtn.click();
+    flushSync();
+
+    await waitFor(() =>
+      messages.some(
+        (entry) => !entry.isError && entry.text === "Saved and applied.",
+      ),
+    );
+    expect(saveCalls).toBe(2);
+    expect(requireButton(target, "Save & Apply").disabled).toBe(true);
+
+    unmount(app);
+  });
 });

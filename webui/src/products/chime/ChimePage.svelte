@@ -404,7 +404,7 @@
   }
 
   async function saveConfig(): Promise<void> {
-    if (isSaveDisabled(isSaving, configHydrated, isDirty)) {
+    if (isSaveDisabled(isSaving, configHydrated, isDirty, applyFailed)) {
       return;
     }
 
