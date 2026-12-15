@@ -4,12 +4,12 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <fstream>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <cstdio>
@@ -24,6 +24,7 @@ namespace {
 
 constexpr auto kAmixerTimeout = std::chrono::seconds(3);
 constexpr auto kAplayTimeout = std::chrono::seconds(30);
+constexpr std::size_t kMaxWavBytes = 16 * 1024 * 1024;
 
 constexpr std::array<const char *, 9> kMixerControlCandidates = {
     "PCM",
@@ -37,8 +38,15 @@ constexpr std::array<const char *, 9> kMixerControlCandidates = {
     "Digital Playback Volume",
 };
 
-struct MixerSetResult {
+enum class AmixerAttempt {
+    kSucceeded,
+    kFailed,
+    kCancelled,
+};
+
+struct ProbeResult {
     bool success = false;
+    bool cancelled = false;
     std::string control_name;
 };
 
@@ -65,21 +73,59 @@ uint32_t ReadLe32(const std::vector<uint8_t> &data, std::size_t offset) {
            (static_cast<uint32_t>(data[offset + 2]) << 16) | (static_cast<uint32_t>(data[offset + 3]) << 24);
 }
 
-void WriteLe16(std::vector<uint8_t> *data, std::size_t offset, uint16_t value) {
-    (*data)[offset] = static_cast<uint8_t>(value & 0xFF);
-    (*data)[offset + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
-}
-
-bool ReadFileBytes(const std::string &path, std::vector<uint8_t> *output) {
+bool ReadFileBytes(const std::string &path, std::vector<uint8_t> *output, std::string *error) {
     if (output == nullptr) {
+        if (error != nullptr) {
+            *error = "internal error";
+        }
         return false;
     }
-    std::ifstream file(path, std::ios::binary);
+    output->clear();
+
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file.is_open()) {
+        if (error != nullptr) {
+            *error = "failed to read source wav";
+        }
         return false;
     }
-    output->assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-    return file.good() || file.eof();
+
+    const std::streampos end_pos = file.tellg();
+    if (end_pos < 0) {
+        if (error != nullptr) {
+            *error = "failed to determine source wav size";
+        }
+        return false;
+    }
+
+    const auto file_size = static_cast<std::uintmax_t>(end_pos);
+    if (file_size > kMaxWavBytes) {
+        if (error != nullptr) {
+            *error = "source wav exceeds max size (" + std::to_string(kMaxWavBytes) + " bytes)";
+        }
+        return false;
+    }
+
+    file.seekg(0, std::ios::beg);
+    if (!file.good()) {
+        if (error != nullptr) {
+            *error = "failed to seek source wav";
+        }
+        return false;
+    }
+
+    output->resize(static_cast<std::size_t>(file_size));
+    if (file_size > 0) {
+        file.read(reinterpret_cast<char *>(output->data()), static_cast<std::streamsize>(file_size));
+        if (!file || file.gcount() != static_cast<std::streamsize>(file_size)) {
+            output->clear();
+            if (error != nullptr) {
+                *error = "failed to read source wav";
+            }
+            return false;
+        }
+    }
+    return true;
 }
 
 bool WriteAllToFileDescriptor(int fd, const std::vector<uint8_t> &data) {
@@ -99,7 +145,7 @@ bool WriteAllToFileDescriptor(int fd, const std::vector<uint8_t> &data) {
         buffer += static_cast<std::size_t>(written);
         remaining -= static_cast<std::size_t>(written);
     }
-    return fsync(fd) == 0;
+    return true;
 }
 
 bool ScalePcmWavInMemory(std::vector<uint8_t> *wav_bytes, int effective_volume, std::string *error) {
@@ -116,8 +162,8 @@ bool ScalePcmWavInMemory(std::vector<uint8_t> *wav_bytes, int effective_volume, 
         return false;
     }
 
-    const std::string riff(reinterpret_cast<const char *>(wav_bytes->data()), 4);
-    const std::string wave(reinterpret_cast<const char *>(wav_bytes->data() + 8), 4);
+    const std::string_view riff(reinterpret_cast<const char *>(wav_bytes->data()), 4);
+    const std::string_view wave(reinterpret_cast<const char *>(wav_bytes->data() + 8), 4);
     if (riff != "RIFF" || wave != "WAVE") {
         if (error != nullptr) {
             *error = "not a RIFF/WAVE file";
@@ -145,7 +191,7 @@ bool ScalePcmWavInMemory(std::vector<uint8_t> *wav_bytes, int effective_volume, 
         }
         const std::size_t chunk_end = chunk_data + static_cast<std::size_t>(chunk_size);
 
-        const std::string chunk_id(reinterpret_cast<const char *>(wav_bytes->data() + chunk_header), 4);
+        const std::string_view chunk_id(reinterpret_cast<const char *>(wav_bytes->data() + chunk_header), 4);
         if (chunk_id == "fmt ") {
             if (chunk_size < 16) {
                 if (error != nullptr) {
@@ -185,7 +231,6 @@ bool ScalePcmWavInMemory(std::vector<uint8_t> *wav_bytes, int effective_volume, 
         return false;
     }
 
-    const double gain = static_cast<double>(effective_volume) / 100.0;
     if (bits_per_sample == 16) {
         if (data_size % 2 != 0) {
             if (error != nullptr) {
@@ -193,24 +238,27 @@ bool ScalePcmWavInMemory(std::vector<uint8_t> *wav_bytes, int effective_volume, 
             }
             return false;
         }
-        for (std::size_t i = 0; i + 1 < data_size; i += 2) {
-            const std::size_t sample_offset = data_offset + i;
-            const int16_t sample = static_cast<int16_t>(static_cast<uint16_t>((*wav_bytes)[sample_offset]) |
-                                                        (static_cast<uint16_t>((*wav_bytes)[sample_offset + 1]) << 8));
-            const int scaled = static_cast<int>(std::lround(static_cast<double>(sample) * gain));
-            const int clamped = std::clamp(scaled, -32768, 32767);
-            WriteLe16(wav_bytes, sample_offset, static_cast<uint16_t>(static_cast<int16_t>(clamped)));
+        uint8_t *const samples = wav_bytes->data() + data_offset;
+        for (std::size_t i = 0; i < data_size; i += 2) {
+            const int16_t sample =
+                static_cast<int16_t>(static_cast<uint16_t>(samples[i]) | (static_cast<uint16_t>(samples[i + 1]) << 8));
+            const int32_t product = static_cast<int32_t>(sample) * effective_volume;
+            const int32_t scaled = (product + (product >= 0 ? 50 : -50)) / 100;
+            const auto clamped =
+                static_cast<uint16_t>(static_cast<int16_t>(std::clamp<int32_t>(scaled, -32768, 32767)));
+            samples[i] = static_cast<uint8_t>(clamped & 0xFF);
+            samples[i + 1] = static_cast<uint8_t>((clamped >> 8) & 0xFF);
         }
         return true;
     }
 
     if (bits_per_sample == 8) {
+        uint8_t *const samples = wav_bytes->data() + data_offset;
         for (std::size_t i = 0; i < data_size; ++i) {
-            const std::size_t sample_offset = data_offset + i;
-            const int centered = static_cast<int>((*wav_bytes)[sample_offset]) - 128;
-            const int scaled = static_cast<int>(std::lround(static_cast<double>(centered) * gain));
-            const int clamped = std::clamp(scaled, -128, 127);
-            (*wav_bytes)[sample_offset] = static_cast<uint8_t>(clamped + 128);
+            const int32_t centered = static_cast<int32_t>(samples[i]) - 128;
+            const int32_t product = centered * effective_volume;
+            const int32_t scaled = (product + (product >= 0 ? 50 : -50)) / 100;
+            samples[i] = static_cast<uint8_t>(std::clamp<int32_t>(scaled + 128, 0, 255));
         }
         return true;
     }
@@ -231,10 +279,7 @@ bool CreateSoftwareScaledWav(const std::string &source_path, int effective_volum
     }
 
     std::vector<uint8_t> wav_bytes;
-    if (!ReadFileBytes(source_path, &wav_bytes)) {
-        if (error != nullptr) {
-            *error = "failed to read source wav";
-        }
+    if (!ReadFileBytes(source_path, &wav_bytes, error)) {
         return false;
     }
     if (!ScalePcmWavInMemory(&wav_bytes, effective_volume, error)) {
@@ -263,18 +308,35 @@ bool CreateSoftwareScaledWav(const std::string &source_path, int effective_volum
     return true;
 }
 
-MixerSetResult TrySetVolumeWithAmixer(oc::process::Runner &runner, int effective_volume, std::stop_token stop) {
+AmixerAttempt RunAmixerSet(oc::process::Runner &runner, const std::string &control_name, int effective_volume,
+                           std::stop_token stop) {
+    if (stop.stop_requested()) {
+        return AmixerAttempt::kCancelled;
+    }
+    oc::process::Request request;
+    request.command.executable = "amixer";
+    request.command.arguments = {"-q", "sset", control_name, std::to_string(effective_volume) + "%"};
+    request.timeout = kAmixerTimeout;
+    request.stop = stop;
+    const oc::process::Result result = runner.Run(request);
+    if (stop.stop_requested() || result.outcome == oc::process::Outcome::Cancelled) {
+        return AmixerAttempt::kCancelled;
+    }
+    return oc::process::Succeeded(result) ? AmixerAttempt::kSucceeded : AmixerAttempt::kFailed;
+}
+
+ProbeResult ProbeMixerControls(oc::process::Runner &runner, int effective_volume, std::string_view skip_control,
+                               std::stop_token stop) {
     for (const char *control_name : kMixerControlCandidates) {
-        if (stop.stop_requested()) {
-            return {};
+        if (!skip_control.empty() && skip_control == control_name) {
+            continue;
         }
-        oc::process::Request request;
-        request.command.executable = "amixer";
-        request.command.arguments = {"-q", "sset", control_name, std::to_string(effective_volume) + "%"};
-        request.timeout = kAmixerTimeout;
-        request.stop = stop;
-        if (oc::process::Succeeded(runner.Run(request))) {
-            return {true, control_name};
+        const AmixerAttempt attempt = RunAmixerSet(runner, control_name, effective_volume, stop);
+        if (attempt == AmixerAttempt::kCancelled) {
+            return {false, true, {}};
+        }
+        if (attempt == AmixerAttempt::kSucceeded) {
+            return {true, false, control_name};
         }
     }
     return {};
@@ -283,7 +345,7 @@ MixerSetResult TrySetVolumeWithAmixer(oc::process::Runner &runner, int effective
 oc::process::Result PlayWithAplay(oc::process::Runner &runner, const std::string &path, std::stop_token stop) {
     oc::process::Request request;
     request.command.executable = "aplay";
-    request.command.arguments = {"-q", path};
+    request.command.arguments = {"-q", "--", path};
     request.timeout = kAplayTimeout;
     request.stop = stop;
     return runner.Run(request);
@@ -313,6 +375,58 @@ AplayAudioPlayer::~AplayAudioPlayer() {
     }
 }
 
+AplayAudioPlayer::MixerSetResult AplayAudioPlayer::ApplyMixerVolume(int effective_volume, std::stop_token stop) {
+    MixerState cached_state = MixerState::kUnknown;
+    std::string cached_control;
+    {
+        std::lock_guard<std::mutex> lock(mixer_cache_mutex_);
+        cached_state = mixer_state_;
+        cached_control = cached_mixer_control_;
+    }
+
+    if (cached_state == MixerState::kUnavailable) {
+        return {};
+    }
+
+    if (cached_state == MixerState::kAvailable) {
+        const AmixerAttempt attempt = RunAmixerSet(runner_, cached_control, effective_volume, stop);
+        if (attempt == AmixerAttempt::kCancelled) {
+            return {.cancelled = true};
+        }
+        if (attempt == AmixerAttempt::kSucceeded) {
+            return {.success = true, .control_name = cached_control};
+        }
+        {
+            std::lock_guard<std::mutex> lock(mixer_cache_mutex_);
+            mixer_state_ = MixerState::kUnknown;
+            cached_mixer_control_.clear();
+        }
+    }
+
+    const std::string_view skip_control =
+        cached_state == MixerState::kAvailable ? std::string_view(cached_control) : std::string_view{};
+    const ProbeResult probe = ProbeMixerControls(runner_, effective_volume, skip_control, stop);
+    if (probe.cancelled) {
+        return {.cancelled = true};
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mixer_cache_mutex_);
+        if (probe.success) {
+            mixer_state_ = MixerState::kAvailable;
+            cached_mixer_control_ = probe.control_name;
+        } else {
+            mixer_state_ = MixerState::kUnavailable;
+            cached_mixer_control_.clear();
+        }
+    }
+
+    if (probe.success) {
+        return {.success = true, .control_name = probe.control_name};
+    }
+    return {.newly_unavailable = true};
+}
+
 void AplayAudioPlayer::Play(const std::string &path, int volume_percent) {
     bool expected = false;
     if (!playing_.compare_exchange_strong(expected, true)) {
@@ -333,65 +447,64 @@ void AplayAudioPlayer::Play(const std::string &path, int volume_percent) {
     }
 
     const int effective_volume = std::clamp(volume_percent, 0, 100);
-    auto *const logger = &logger_;
-    auto *const playing = &playing_;
-    auto *const runner = &runner_;
 
     std::lock_guard<std::mutex> lock(playback_thread_mutex_);
     if (playback_thread_.joinable()) {
         playback_thread_.join();
     }
     try {
-        playback_thread_ = std::jthread([logger, playing, runner, path, effective_volume](std::stop_token stop) {
+        playback_thread_ = std::jthread([this, path, effective_volume](std::stop_token stop) {
             std::string temporary_scaled_path;
-            const PlaybackThreadCleanup cleanup{&temporary_scaled_path, playing};
+            const PlaybackThreadCleanup cleanup{&temporary_scaled_path, &playing_};
 
             try {
                 const auto started = std::chrono::steady_clock::now();
-                logger->Info("audio", "playing '" + path + "' at " + std::to_string(effective_volume) + "%");
+                logger_.Info("audio", "playing '" + path + "' at " + std::to_string(effective_volume) + "%");
 
-                const MixerSetResult mixer_result = TrySetVolumeWithAmixer(*runner, effective_volume, stop);
-                if (stop.stop_requested()) {
-                    logger->Info("audio", "playback cancelled");
+                const MixerSetResult mixer_result = ApplyMixerVolume(effective_volume, stop);
+                if (mixer_result.cancelled || stop.stop_requested()) {
+                    logger_.Info("audio", "playback cancelled");
                     return;
                 }
 
                 std::string playback_path = path;
                 if (!mixer_result.success) {
-                    logger->Warn("audio", "failed to set volume via amixer using known controls; ring volume "
-                                          "setting may have no audible effect (tried: " +
-                                              MixerCandidatesForLog() + ")");
+                    if (mixer_result.newly_unavailable) {
+                        logger_.Warn("audio", "failed to set volume via amixer using known controls; using software "
+                                              "volume fallback for subsequent rings (tried: " +
+                                                  MixerCandidatesForLog() + ")");
+                    }
 
                     if (effective_volume < 100) {
                         std::string scale_error;
                         if (CreateSoftwareScaledWav(path, effective_volume, &temporary_scaled_path, &scale_error)) {
                             playback_path = temporary_scaled_path;
-                            logger->Info("audio", "using software-scaled wav fallback at " +
+                            logger_.Info("audio", "using software-scaled wav fallback at " +
                                                       std::to_string(effective_volume) + "%");
                         } else {
-                            logger->Warn("audio", "software volume fallback unavailable: " + scale_error);
+                            logger_.Warn("audio", "software volume fallback unavailable: " + scale_error);
                         }
                     }
                 } else {
-                    logger->Info("audio", "applied mixer control '" + mixer_result.control_name + "' to " +
+                    logger_.Info("audio", "applied mixer control '" + mixer_result.control_name + "' to " +
                                               std::to_string(effective_volume) + "%");
                 }
 
-                const oc::process::Result play_result = PlayWithAplay(*runner, playback_path, stop);
+                const oc::process::Result play_result = PlayWithAplay(runner_, playback_path, stop);
                 const auto elapsed_ms =
                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
                         .count();
                 if (stop.stop_requested() || play_result.outcome == oc::process::Outcome::Cancelled) {
-                    logger->Info("audio", "playback cancelled");
+                    logger_.Info("audio", "playback cancelled");
                 } else if (!oc::process::Succeeded(play_result)) {
-                    logger->Error("audio", "aplay failed: " + oc::process::Describe(play_result));
+                    logger_.Error("audio", "aplay failed: " + oc::process::Describe(play_result));
                 } else {
-                    logger->Info("audio", "playback complete in " + std::to_string(elapsed_ms) + "ms");
+                    logger_.Info("audio", "playback complete in " + std::to_string(elapsed_ms) + "ms");
                 }
             } catch (const std::exception &error) {
-                logger->Error("audio", "playback thread exception: " + std::string(error.what()));
+                logger_.Error("audio", "playback thread exception: " + std::string(error.what()));
             } catch (...) {
-                logger->Error("audio", "playback thread exception: unknown");
+                logger_.Error("audio", "playback thread exception: unknown");
             }
         });
     } catch (const std::exception &error) {
