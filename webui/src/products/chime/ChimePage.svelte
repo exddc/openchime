@@ -79,6 +79,7 @@
 
   let configHydrated = false;
   let loadFailed = false;
+  let applyFailed = false;
   let savedSnapshot: ConfigFormState | null = null;
   let fieldErrors: Record<string, string> = {};
 
@@ -485,13 +486,16 @@
 
       const apply = data.apply;
       if (!apply || apply.state === "succeeded") {
+        applyFailed = false;
         setMessage("Saved and applied.", false);
         return;
       }
 
+      applyFailed = true;
       await waitForApplyCompletion(apply.job_id, {
         signal: applyAbort?.signal,
       });
+      applyFailed = false;
       setMessage("Saved and applied.", false);
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
@@ -614,6 +618,9 @@
       {:else if isDirty}
         <span class="dirty-dot" aria-hidden="true"></span>
         <span>Unsaved changes</span>
+      {:else if applyFailed}
+        <span class="dirty-dot" aria-hidden="true"></span>
+        <span>Apply did not complete</span>
       {:else}
         <span class="status-text">All changes saved</span>
       {/if}
@@ -629,11 +636,13 @@
       </button>
       <button
         type="submit"
-        disabled={isSaveDisabled(isSaving, configHydrated, isDirty)}
+        disabled={isSaveDisabled(isSaving, configHydrated, isDirty, applyFailed)}
       >
         {#if isSaving}
           <span class="btn-spinner" aria-hidden="true"></span>
           Applying…
+        {:else if !isDirty && applyFailed}
+          Retry Apply
         {:else}
           Save &amp; Apply
         {/if}

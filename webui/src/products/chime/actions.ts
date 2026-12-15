@@ -6,7 +6,7 @@ export type ConfigFormState = {
   wifiSsid: string;
   wifiPassword: string;
   mqttHost: string;
-  mqttPort: number | string;
+  mqttPort: number | string | null | undefined;
   mqttClientId: string;
   mqttUsername: string;
   mqttPassword: string;
@@ -19,8 +19,8 @@ export type ConfigFormState = {
   mqttTopics: string;
   notificationSuccessSoundPath: string;
   notificationFailureSoundPath: string;
-  volumeRing: number | string;
-  volumeNotifications: number | string;
+  volumeRing: number | string | null | undefined;
+  volumeNotifications: number | string | null | undefined;
 };
 
 export function wifiPasswordHint(wifiPasswordSet: boolean | undefined): string {
@@ -33,8 +33,9 @@ export function isSaveDisabled(
   isSaving: boolean,
   configHydrated: boolean,
   isDirty = true,
+  applyFailed = false,
 ): boolean {
-  return isSaving || !configHydrated || !isDirty;
+  return isSaving || !configHydrated || (!isDirty && !applyFailed);
 }
 
 export function hasUnsavedChanges(
@@ -48,7 +49,7 @@ export function hasUnsavedChanges(
     current.wifiSsid !== saved.wifiSsid ||
     current.wifiPassword !== saved.wifiPassword ||
     current.mqttHost !== saved.mqttHost ||
-    String(current.mqttPort) !== String(saved.mqttPort) ||
+    String(current.mqttPort ?? "") !== String(saved.mqttPort ?? "") ||
     current.mqttClientId !== saved.mqttClientId ||
     current.mqttUsername !== saved.mqttUsername ||
     current.mqttPassword !== saved.mqttPassword ||
@@ -63,8 +64,9 @@ export function hasUnsavedChanges(
       saved.notificationSuccessSoundPath ||
     current.notificationFailureSoundPath !==
       saved.notificationFailureSoundPath ||
-    String(current.volumeRing) !== String(saved.volumeRing) ||
-    String(current.volumeNotifications) !== String(saved.volumeNotifications)
+    String(current.volumeRing ?? "") !== String(saved.volumeRing ?? "") ||
+    String(current.volumeNotifications ?? "") !==
+      String(saved.volumeNotifications ?? "")
   );
 }
 
@@ -76,7 +78,12 @@ function hasWhitespace(value: string): boolean {
   return /\s/.test(value);
 }
 
-function parseStrictInt(value: number | string): number | null {
+function parseStrictInt(
+  value: number | string | null | undefined,
+): number | null {
+  if (value == null) {
+    return null;
+  }
   if (typeof value === "number") {
     return Number.isInteger(value) ? value : null;
   }

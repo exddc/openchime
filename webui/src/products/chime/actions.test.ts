@@ -86,6 +86,38 @@ describe("validateConfigForm", () => {
     expect(errors.volume_ring).toContain("0 and 100");
     expect(errors.volume_notifications).toContain("0 and 100");
   });
+
+  test("handles cleared numeric inputs bound as null without throwing", () => {
+    const errors = validateConfigForm(
+      {
+        wifiSsid: "HomeLab",
+        wifiPassword: "",
+        mqttHost: "mqtt.local",
+        mqttPort: null,
+        mqttClientId: "chime-1",
+        mqttUsername: "",
+        mqttPassword: "",
+        mqttTlsEnabled: false,
+        mqttTlsValidateCertificate: true,
+        mqttTlsCaFile: "",
+        mqttTlsCertFile: "",
+        mqttTlsKeyFile: "",
+        ringTopic: "ring/+/pressed/#",
+        mqttTopics: "",
+        notificationSuccessSoundPath: "/usr/share/ok.wav",
+        notificationFailureSoundPath: "/usr/share/err.wav",
+        volumeRing: null,
+        volumeNotifications: undefined,
+      },
+      { wifiPasswordSet: true },
+    );
+
+    expect(errors.mqtt_port).toContain("1 and 65535");
+    expect(errors.volume_ring).toContain("0 and 100");
+    expect(errors.volume_notifications).toContain("0 and 100");
+    expect(isSaveDisabled(false, true, false, true)).toBe(false);
+    expect(isSaveDisabled(false, true, false, false)).toBe(true);
+  });
 });
 
 describe("wifiPasswordHint", () => {
