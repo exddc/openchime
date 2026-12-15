@@ -1,49 +1,63 @@
 #!/bin/sh
 
 DAEMON="networking"
+WIFI_IFACE="${WIFI_IFACE:-wlan0}"
+SYS_NET_DIR="${SYS_NET_DIR:-/sys/class/net}"
+WIFI_WAIT_RETRIES="${WIFI_WAIT_RETRIES:-10}"
+WIFI_WAIT_INTERVAL="${WIFI_WAIT_INTERVAL:-1}"
+
+wait_for_wifi_iface() {
+    tries=0
+    while [ ! -d "$SYS_NET_DIR/$WIFI_IFACE" ] && [ "$tries" -lt "$WIFI_WAIT_RETRIES" ]; do
+        sleep "$WIFI_WAIT_INTERVAL"
+        tries=$((tries + 1))
+    done
+    [ -d "$SYS_NET_DIR/$WIFI_IFACE" ]
+}
 
 start() {
     printf "Starting %s: " "$DAEMON"
-    
+
     # Bring up loopback
     /sbin/ifconfig lo up
-    
+
     # Load Wi-Fi driver module if not loaded
     modprobe brcmfmac 2>/dev/null || true
-    
-    # Small delay for Wi-Fi hardware to initialize
-    sleep 2
-    
+
     # Bring up wlan0 with wpa_supplicant
     if [ -f /etc/wpa_supplicant/wpa_supplicant.conf ]; then
-        wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf
-        sleep 1
-        /sbin/ifconfig wlan0 up
-        # Request DHCP lease
-        udhcpc -i wlan0 -b -p /var/run/udhcpc.wlan0.pid -S
+        if wait_for_wifi_iface; then
+            wpa_supplicant -B -i "$WIFI_IFACE" -c /etc/wpa_supplicant/wpa_supplicant.conf
+            sleep 1
+            /sbin/ifconfig "$WIFI_IFACE" up
+            # Request DHCP lease
+            udhcpc -i "$WIFI_IFACE" -b -p "/var/run/udhcpc.${WIFI_IFACE}.pid" -S
+        else
+            echo "WARNING: $WIFI_IFACE interface not ready after waiting"
+        fi
     else
         echo "WARNING: /etc/wpa_supplicant/wpa_supplicant.conf not found!"
         echo "Copy wpa_supplicant.conf.example and configure your Wi-Fi."
     fi
-    
+
     echo "OK"
 }
 
 stop() {
     printf "Stopping %s: " "$DAEMON"
-    
+
     # Kill DHCP client
-    if [ -f /var/run/udhcpc.wlan0.pid ]; then
-        kill "$(cat /var/run/udhcpc.wlan0.pid)" 2>/dev/null || true
-        rm -f /var/run/udhcpc.wlan0.pid
+    if [ -f "/var/run/udhcpc.${WIFI_IFACE}.pid" ]; then
+        kill "$(cat "/var/run/udhcpc.${WIFI_IFACE}.pid")" 2>/dev/null || true
+        rm -f "/var/run/udhcpc.${WIFI_IFACE}.pid"
     fi
-    
+
     # Kill wpa_supplicant
     killall wpa_supplicant 2>/dev/null || true
-    
+
     # Bring down interface
-    /sbin/ifconfig wlan0 down 2>/dev/null || true
-    
+    /sbin/ifconfig "$WIFI_IFACE" down 2>/dev/null || true
+
     echo "OK"
 }
 

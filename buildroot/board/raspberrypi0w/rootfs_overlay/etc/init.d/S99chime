@@ -1,21 +1,23 @@
 #!/bin/sh
 
 DAEMON="chime"
-DAEMON_PATH="/usr/local/bin/chime"
-LOGFILE="/var/log/chime.log"
-CONFIG_FILE="/etc/chime.conf"
+DAEMON_PATH="${DAEMON_PATH:-/usr/local/bin/chime}"
+LOGFILE="${LOGFILE:-/var/log/chime.log}"
+CONFIG_FILE="${CONFIG_FILE:-/etc/chime.conf}"
 
 # Supervisor script that restarts on crash
-SUPERVISOR_PIDFILE="/var/run/chime_supervisor.pid"
-RESTART_DELAY_SECONDS=2
+SUPERVISOR_PIDFILE="${SUPERVISOR_PIDFILE:-/var/run/chime_supervisor.pid}"
+RESTART_DELAY_SECONDS="${RESTART_DELAY_SECONDS:-2}"
+CHILD_POLL_INTERVAL_SECONDS="${CHILD_POLL_INTERVAL_SECONDS:-1}"
 
 # Log rotation defaults (overridable in /etc/chime.conf; init-only, not daemon fields)
 LOG_MAX_BYTES_DEFAULT=262144
 LOG_ROTATE_KEEP_DEFAULT=5
 LOG_ROTATE_CHECK_INTERVAL_DEFAULT=30
 
-# shellcheck disable=SC1091,SC2154
-. /usr/local/sbin/chime-supervisor-policy.sh
+SUPERVISOR_POLICY_SH="${SUPERVISOR_POLICY_SH:-/usr/local/sbin/chime-supervisor-policy.sh}"
+# shellcheck source=/dev/null
+. "$SUPERVISOR_POLICY_SH"
 
 get_config_value() {
     KEY="$1"
@@ -89,9 +91,14 @@ supervisor_loop() {
         "$DAEMON_PATH" >> "$LOGFILE" 2>&1 &
         CHIME_PID=$!
 
+        ELAPSED_SINCE_ROTATE=0
         while kill -0 "$CHIME_PID" 2>/dev/null; do
-            sleep "$LOG_ROTATE_CHECK_INTERVAL"
-            rotate_logs_if_needed
+            sleep "$CHILD_POLL_INTERVAL_SECONDS"
+            ELAPSED_SINCE_ROTATE=$((ELAPSED_SINCE_ROTATE + CHILD_POLL_INTERVAL_SECONDS))
+            if [ "$ELAPSED_SINCE_ROTATE" -ge "$LOG_ROTATE_CHECK_INTERVAL" ]; then
+                rotate_logs_if_needed
+                ELAPSED_SINCE_ROTATE=0
+            fi
         done
 
         wait "$CHIME_PID"
@@ -124,14 +131,14 @@ start() {
         exit 1
     fi
     
-    # Create log directory if needed
-    mkdir -p "$(dirname "$LOGFILE")"
+    # Create log and pid directories if needed
+    mkdir -p "$(dirname "$LOGFILE")" "$(dirname "$SUPERVISOR_PIDFILE")"
     load_log_settings
-    
+
     # Start the supervisor in background
     (
         supervisor_loop
-    ) &
+    ) </dev/null >/dev/null 2>&1 &
     
     SUPERVISOR_PID=$!
     echo $SUPERVISOR_PID > "$SUPERVISOR_PIDFILE"

@@ -1,11 +1,13 @@
 #!/bin/sh
 set -eu
 
-. /usr/local/sbin/ota-common.sh
+OTA_COMMON_SH="${OTA_COMMON_SH:-/usr/local/sbin/ota-common.sh}"
+# shellcheck source=/dev/null
+. "$OTA_COMMON_SH"
 
 usage() {
     cat <<EOF
-Usage: ota-rollback [--slot A|B] [--no-reboot]
+Usage: ota-rollback [--slot A|B] [--result <reason>] [--no-reboot]
 EOF
 }
 
@@ -21,6 +23,7 @@ validate_slot() {
 }
 
 TARGET_SLOT=""
+RESULT_REASON="rollback_requested"
 NO_REBOOT=0
 
 while [ $# -gt 0 ]; do
@@ -29,6 +32,12 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || { usage; exit 1; }
             TARGET_SLOT="$2"
             validate_slot "$TARGET_SLOT" || exit 1
+            shift 2
+            ;;
+        --result)
+            [ $# -ge 2 ] || { usage; exit 1; }
+            RESULT_REASON="$2"
+            [ -n "$RESULT_REASON" ] || { usage; exit 1; }
             shift 2
             ;;
         --no-reboot)
@@ -73,15 +82,15 @@ validate_slot "$TARGET_SLOT" || exit 1
 TARGET_DEVICE="$(device_from_slot "$TARGET_SLOT")"
 set_next_root_device "$TARGET_DEVICE"
 rm -f "$OTA_PENDING_FILE"
-set_env_kv "$OTA_STATUS_FILE" LAST_RESULT "rollback_requested"
+set_env_kv "$OTA_STATUS_FILE" LAST_RESULT "$RESULT_REASON"
 set_env_kv "$OTA_STATUS_FILE" CURRENT_SLOT "$(current_slot)"
 set_env_kv "$OTA_STATUS_FILE" LAST_GOOD_SLOT "$TARGET_SLOT"
 set_env_kv "$OTA_STATUS_FILE" ROLLBACK_TIME_UTC "$(utc_now)"
+sync
 
 ota_log "next boot root set to $TARGET_DEVICE"
 
 if [ "$NO_REBOOT" -eq 0 ]; then
-    sync
     if command -v systemctl >/dev/null 2>&1; then
         systemctl reboot >/dev/null 2>&1 || true
     fi

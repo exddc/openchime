@@ -3,10 +3,10 @@
 # resets the board leaves evidence. The kernel log is in RAM and is lost.
 
 DAEMON="powerlog"
-PIDFILE="/var/run/powerlog.pid"
-LOGFILE="/data/var/log/power.log"
-LOG_MAX_BYTES=65536
-POLL_SECONDS=5
+PIDFILE="${PIDFILE:-/var/run/powerlog.pid}"
+LOGFILE="${LOGFILE:-/data/var/log/power.log}"
+LOG_MAX_BYTES="${LOG_MAX_BYTES:-65536}"
+POLL_SECONDS="${POLL_SECONDS:-5}"
 
 find_alarm() {
     for dir in /sys/class/hwmon/hwmon*; do
@@ -60,7 +60,8 @@ start() {
         echo "OK (already running)"
         return 0
     fi
-    monitor &
+    mkdir -p "$(dirname "$PIDFILE")"
+    monitor </dev/null >/dev/null 2>&1 &
     echo $! > "$PIDFILE"
     echo "OK"
 }

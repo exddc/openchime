@@ -6,9 +6,13 @@ OTA_STATE_DIR="${OTA_STATE_DIR:-/data/ota}"
 OTA_PENDING_FILE="${OTA_PENDING_FILE:-$OTA_STATE_DIR/pending.env}"
 OTA_STATUS_FILE="${OTA_STATUS_FILE:-$OTA_STATE_DIR/status.env}"
 OTA_BOOT_DEVICE="${OTA_BOOT_DEVICE:-/dev/mmcblk0p1}"
+OTA_BOOT_MOUNT_DIR="${OTA_BOOT_MOUNT_DIR:-/boot}"
 OTA_ROOT_A_DEVICE="${OTA_ROOT_A_DEVICE:-/dev/mmcblk0p2}"
 OTA_ROOT_B_DEVICE="${OTA_ROOT_B_DEVICE:-/dev/mmcblk0p3}"
-OTA_CMDLINE_PATH="${OTA_CMDLINE_PATH:-/boot/cmdline.txt}"
+OTA_CMDLINE_PATH="${OTA_CMDLINE_PATH:-$OTA_BOOT_MOUNT_DIR/cmdline.txt}"
+OTA_PROC_CMDLINE="${OTA_PROC_CMDLINE:-/proc/cmdline}"
+OTA_MOUNTS_FILE="${OTA_MOUNTS_FILE:-/proc/mounts}"
+OTA_SYS_BLOCK_DIR="${OTA_SYS_BLOCK_DIR:-/sys/class/block}"
 OTA_MAX_ATTEMPTS="${OTA_MAX_ATTEMPTS:-3}"
 
 ota_log() {
@@ -16,14 +20,14 @@ ota_log() {
 }
 
 ensure_ota_dirs() {
-    mkdir -p "$OTA_STATE_DIR" /boot
+    mkdir -p "$OTA_STATE_DIR" "$OTA_BOOT_MOUNT_DIR"
 }
 
 mount_boot_if_needed() {
-    if grep -q " /boot " /proc/mounts; then
+    if [ -f "$OTA_MOUNTS_FILE" ] && awk -v dir="$OTA_BOOT_MOUNT_DIR" '$2 == dir { found = 1; exit } END { exit !found }' "$OTA_MOUNTS_FILE"; then
         return 0
     fi
-    mount "$OTA_BOOT_DEVICE" /boot
+    mount "$OTA_BOOT_DEVICE" "$OTA_BOOT_MOUNT_DIR"
 }
 
 slot_from_device() {
@@ -55,16 +59,23 @@ device_from_slot() {
 }
 
 current_root_device() {
-    local root_arg
-    root_arg="$(sed -n 's/.* root=\([^ ]*\).*/\1/p' /proc/cmdline)"
+    local root_arg=""
+    if [ -f "$OTA_PROC_CMDLINE" ]; then
+        root_arg="$(sed -n 's/.* root=\([^ ]*\).*/\1/p' "$OTA_PROC_CMDLINE")"
+        if [ -z "$root_arg" ]; then
+            root_arg="$(sed -n 's/^root=\([^ ]*\).*/\1/p' "$OTA_PROC_CMDLINE")"
+        fi
+    fi
     case "$root_arg" in
-        /dev/mmcblk0p2|/dev/mmcblk0p3)
+        "$OTA_ROOT_A_DEVICE"|"$OTA_ROOT_B_DEVICE")
             echo "$root_arg"
             return 0
             ;;
     esac
 
-    awk '$2=="/" { print $1; exit }' /proc/mounts
+    if [ -f "$OTA_MOUNTS_FILE" ]; then
+        awk '$2=="/" { print $1; exit }' "$OTA_MOUNTS_FILE"
+    fi
 }
 
 current_slot() {
@@ -82,9 +93,56 @@ inactive_slot() {
             echo "A"
             ;;
         *)
-            echo "A"
+            return 1
             ;;
     esac
+}
+
+is_device_mounted() {
+    local device="$1"
+    local resolved=""
+    [ -f "$OTA_MOUNTS_FILE" ] || return 1
+    if command -v readlink >/dev/null 2>&1; then
+        resolved="$(readlink -f "$device" 2>/dev/null || true)"
+    fi
+    awk -v dev="$device" -v res="$resolved" '
+        $1 == dev || (res != "" && $1 == res) { found = 1; exit }
+        END { exit !found }
+    ' "$OTA_MOUNTS_FILE"
+}
+
+device_size_bytes() {
+    local device="$1"
+    local dev_name=""
+    local sectors=""
+    local size_bytes=""
+
+    dev_name="${device##*/}"
+    if [ -n "$dev_name" ] && [ -r "$OTA_SYS_BLOCK_DIR/$dev_name/size" ]; then
+        sectors="$(tr -d '[:space:]' < "$OTA_SYS_BLOCK_DIR/$dev_name/size")"
+        case "$sectors" in
+            ''|*[!0-9]*)
+                ;;
+            *)
+                echo $((sectors * 512))
+                return 0
+                ;;
+        esac
+    fi
+
+    if [ -b "$device" ] && command -v blockdev >/dev/null 2>&1; then
+        size_bytes="$(blockdev --getsize64 "$device" 2>/dev/null || true)"
+        case "$size_bytes" in
+            ''|*[!0-9]*)
+                ;;
+            *)
+                echo "$size_bytes"
+                return 0
+                ;;
+        esac
+    fi
+
+    return 1
 }
 
 read_env_value() {

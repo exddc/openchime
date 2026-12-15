@@ -1,7 +1,9 @@
 #!/bin/sh
 set -eu
 
-. /usr/local/sbin/ota-common.sh
+OTA_COMMON_SH="${OTA_COMMON_SH:-/usr/local/sbin/ota-common.sh}"
+# shellcheck source=/dev/null
+. "$OTA_COMMON_SH"
 
 usage() {
     cat <<EOF
@@ -90,14 +92,28 @@ if ! command -v sha256sum >/dev/null 2>&1; then
 fi
 
 CURRENT_SLOT="$(current_slot)"
+case "$CURRENT_SLOT" in
+    A|B)
+        ;;
+    *)
+        ota_log "unable to determine current root slot (current_root=$(current_root_device || echo unknown)); refusing to write"
+        set_env_kv "$OTA_STATUS_FILE" LAST_RESULT "install_failed"
+        set_env_kv "$OTA_STATUS_FILE" LAST_ERROR "unknown_current_slot"
+        exit 1
+        ;;
+esac
+
 TARGET_SLOT="$(inactive_slot)"
 TARGET_DEVICE="$(device_from_slot "$TARGET_SLOT")"
 PREVIOUS_SLOT="$CURRENT_SLOT"
-if [ -z "$PREVIOUS_SLOT" ]; then
-    PREVIOUS_SLOT="A"
+
+if is_device_mounted "$TARGET_DEVICE"; then
+    ota_log "refusing to write to mounted target device: $TARGET_DEVICE"
+    set_env_kv "$OTA_STATUS_FILE" LAST_RESULT "install_failed"
+    set_env_kv "$OTA_STATUS_FILE" LAST_ERROR "target_device_mounted"
+    exit 1
 fi
 
-ota_log "writing firmware to inactive slot $TARGET_SLOT ($TARGET_DEVICE)"
 if [ "$IMAGE_PATH" = "-" ]; then
     [ -n "$IMAGE_SIZE_BYTES" ] || { ota_log "--size-bytes is required with --image -"; exit 1; }
     case "$IMAGE_SIZE_BYTES" in
@@ -106,9 +122,22 @@ if [ "$IMAGE_PATH" = "-" ]; then
             exit 1
             ;;
     esac
-    dd of="$TARGET_DEVICE" bs=4M conv=fsync status=none
 else
     IMAGE_SIZE_BYTES="$(wc -c < "$IMAGE_PATH" | tr -d '[:space:]')"
+fi
+
+TARGET_SIZE_BYTES="$(device_size_bytes "$TARGET_DEVICE" || true)"
+if [ -n "$TARGET_SIZE_BYTES" ] && [ "$IMAGE_SIZE_BYTES" -gt "$TARGET_SIZE_BYTES" ]; then
+    ota_log "image size (${IMAGE_SIZE_BYTES}B) exceeds target partition $TARGET_DEVICE (${TARGET_SIZE_BYTES}B)"
+    set_env_kv "$OTA_STATUS_FILE" LAST_RESULT "install_failed"
+    set_env_kv "$OTA_STATUS_FILE" LAST_ERROR "image_too_large"
+    exit 1
+fi
+
+ota_log "writing firmware to inactive slot $TARGET_SLOT ($TARGET_DEVICE)"
+if [ "$IMAGE_PATH" = "-" ]; then
+    dd of="$TARGET_DEVICE" bs=4M conv=fsync status=none
+else
     ACTUAL_SHA256="$(sha256sum "$IMAGE_PATH" | awk '{print $1}')"
     if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
         ota_log "sha256 mismatch expected=$EXPECTED_SHA256 actual=$ACTUAL_SHA256"

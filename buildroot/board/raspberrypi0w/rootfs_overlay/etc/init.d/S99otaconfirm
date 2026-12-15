@@ -1,23 +1,52 @@
 #!/bin/sh
 
+OTA_PENDING_FILE="${OTA_PENDING_FILE:-/data/ota/pending.env}"
+OTA_CONFIRM_BIN="${OTA_CONFIRM_BIN:-/usr/local/sbin/ota-confirm}"
+OTA_CONFIRM_STABLE_SECONDS="${OTA_CONFIRM_STABLE_SECONDS:-2}"
+CHIME_INIT="${CHIME_INIT:-/etc/init.d/S99chime}"
+WEBD_INIT="${WEBD_INIT:-/etc/init.d/S45webd}"
+
+service_is_healthy() {
+    STATUS_OUT="$("$1" status 2>/dev/null || true)"
+    printf '%s\n' "$STATUS_OUT" | grep -Fq "supervisor is running" || return 1
+    printf '%s\n' "$STATUS_OUT" | grep -Fq "process is running" || return 1
+    return 0
+}
+
+check_services() {
+    if ! service_is_healthy "$CHIME_INIT"; then
+        echo "WARN (chime not healthy)"
+        return 1
+    fi
+    if ! service_is_healthy "$WEBD_INIT"; then
+        echo "WARN (webd not healthy)"
+        return 1
+    fi
+    return 0
+}
+
 start() {
     printf "Starting ota-confirm: "
 
-    if [ ! -f /data/ota/pending.env ]; then
+    if [ ! -f "$OTA_PENDING_FILE" ]; then
         echo "OK (no pending update)"
         return
     fi
 
-    if ! /etc/init.d/S99chime status | grep -q "supervisor is running"; then
-        echo "WARN (chime not healthy)"
-        return
-    fi
-    if ! /etc/init.d/S45webd status | grep -q "supervisor is running"; then
-        echo "WARN (webd not healthy)"
-        return
-    fi
+    check_services || return
 
-    if /usr/local/sbin/ota-confirm >/dev/null 2>&1; then
+    case "$OTA_CONFIRM_STABLE_SECONDS" in
+        ''|*[!0-9]*)
+            ;;
+        *)
+            if [ "$OTA_CONFIRM_STABLE_SECONDS" -gt 0 ]; then
+                sleep "$OTA_CONFIRM_STABLE_SECONDS"
+                check_services || return
+            fi
+            ;;
+    esac
+
+    if "$OTA_CONFIRM_BIN" >/dev/null 2>&1; then
         echo "OK (confirmed)"
     else
         echo "WARN (confirm failed)"

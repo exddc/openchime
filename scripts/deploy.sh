@@ -20,7 +20,7 @@ LOCAL_CHIME_SCRIPT="$SCRIPT_DIR/local_chime.sh"
 OTA_SCRIPT_DIR="$PROJECT_DIR/buildroot/board/common/rootfs_overlay/usr/local/sbin"
 
 SSH_USER="root"
-SSH_OPTS="-o StrictHostKeyChecking=no -o ConnectTimeout=10"
+SSH_OPTS=(-o StrictHostKeyChecking=no -o ConnectTimeout=10)
 REMOTE_BINARY_PATH="/usr/local/bin/chime"
 REMOTE_WEBD_BINARY_PATH="/usr/local/bin/chime-webd"
 REMOTE_BINARY_STAGING_PATH="/usr/local/bin/.chime.new"
@@ -159,7 +159,7 @@ cd /home/builder/work/buildroot-'"$BUILDROOT_VERSION"'
 echo "[rebuild] Syncing chime source..."
 mkdir -p /home/builder/chime-src /home/builder/br2-external
 sync_start="$(step_start)"
-rsync -a --delete /home/builder/openchime/buildroot/ /home/builder/br2-external/
+rsync -a --delete --exclude /output/ /home/builder/openchime/buildroot/ /home/builder/br2-external/
 bash /home/builder/openchime/scripts/sync_chime_src.sh \
     /home/builder/openchime /home/builder/chime-src
 step_done "sync" "$sync_start"
@@ -201,6 +201,12 @@ step_done "export" "$export_start"
     [ -f "$WEBD_BINARY" ] || error "Rebuild completed but web binary was not found at $WEBD_BINARY"
 }
 
+service_status_is_healthy() {
+    local status_output="$1"
+    grep -Fiq "supervisor is running" <<< "$status_output" &&
+        grep -Fiq "process is running" <<< "$status_output"
+}
+
 deploy_binary_to_pi() {
     local host="$1"
     local binary_path="$2"
@@ -210,11 +216,11 @@ deploy_binary_to_pi() {
 
     log "Deploying chime binary to $host..."
     log "Stopping chime service..."
-    ssh $SSH_OPTS "$SSH_USER@$host" "/etc/init.d/S99chime stop" || true
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "/etc/init.d/S99chime stop" || true
 
     log "Copying binary (atomic replace with rollback backup)..."
-    scp -O $SSH_OPTS "$binary_path" "$SSH_USER@$host:$REMOTE_BINARY_STAGING_PATH"
-    ssh $SSH_OPTS "$SSH_USER@$host" "
+    scp -O "${SSH_OPTS[@]}" "$binary_path" "$SSH_USER@$host:$REMOTE_BINARY_STAGING_PATH"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "
 set -e
 chmod +x $REMOTE_BINARY_STAGING_PATH
 if [ -f $REMOTE_BINARY_PATH ]; then
@@ -222,19 +228,19 @@ if [ -f $REMOTE_BINARY_PATH ]; then
 fi
 mv -f $REMOTE_BINARY_STAGING_PATH $REMOTE_BINARY_PATH
 "
-    ssh $SSH_OPTS "$SSH_USER@$host" "printf '%s\n' '$app_version' > /etc/chime-app-version"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "printf '%s\n' '$app_version' > /etc/chime-app-version"
 
     log "Starting chime service..."
-    ssh $SSH_OPTS "$SSH_USER@$host" "/etc/init.d/S99chime start"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "/etc/init.d/S99chime start"
 
     sleep 2
     log "Service status:"
     local status_output
-    status_output="$(ssh $SSH_OPTS "$SSH_USER@$host" "/etc/init.d/S99chime status || true")"
+    status_output="$(ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "/etc/init.d/S99chime status || true")"
     printf '%s\n' "$status_output"
-    if ! printf '%s\n' "$status_output" | grep -Eiq 'supervisor.*running|running.*supervisor'; then
+    if ! service_status_is_healthy "$status_output"; then
         log "Service failed health check, rolling back binary..."
-        ssh $SSH_OPTS "$SSH_USER@$host" "
+        ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "
 set -e
 if [ -f $REMOTE_BINARY_PREV_PATH ]; then
     cp $REMOTE_BINARY_PREV_PATH $REMOTE_BINARY_PATH
@@ -245,7 +251,7 @@ fi
     fi
 
     log "Installed version:"
-    ssh $SSH_OPTS "$SSH_USER@$host" "$REMOTE_BINARY_PATH --version || true"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "$REMOTE_BINARY_PATH --version || true"
 }
 
 deploy_webd_to_pi() {
@@ -256,11 +262,11 @@ deploy_webd_to_pi() {
 
     log "Deploying chime-webd binary to $host..."
     log "Stopping web service..."
-    ssh $SSH_OPTS "$SSH_USER@$host" "/etc/init.d/S45webd stop" || true
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "/etc/init.d/S45webd stop" || true
 
     log "Copying web binary (atomic replace with rollback backup)..."
-    scp -O $SSH_OPTS "$binary_path" "$SSH_USER@$host:$REMOTE_WEBD_BINARY_STAGING_PATH"
-    ssh $SSH_OPTS "$SSH_USER@$host" "
+    scp -O "${SSH_OPTS[@]}" "$binary_path" "$SSH_USER@$host:$REMOTE_WEBD_BINARY_STAGING_PATH"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "
 set -e
 chmod +x $REMOTE_WEBD_BINARY_STAGING_PATH
 if [ -f $REMOTE_WEBD_BINARY_PATH ]; then
@@ -271,16 +277,16 @@ mv -f $REMOTE_WEBD_BINARY_STAGING_PATH $REMOTE_WEBD_BINARY_PATH
 
     if [ -d "$WEBUI_DIST_DIR" ]; then
         log "Deploying web UI assets from $WEBUI_DIST_DIR..."
-        ssh $SSH_OPTS "$SSH_USER@$host" "mkdir -p $REMOTE_WEBD_UI_ROOT"
-        scp -O -r $SSH_OPTS "$WEBUI_DIST_DIR" "$SSH_USER@$host:$REMOTE_WEBD_UI_ROOT"
-        ssh $SSH_OPTS "$SSH_USER@$host" "ls -la $REMOTE_WEBD_UI_DIST_PATH >/dev/null"
+        ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "mkdir -p $REMOTE_WEBD_UI_ROOT"
+        scp -O -r "${SSH_OPTS[@]}" "$WEBUI_DIST_DIR" "$SSH_USER@$host:$REMOTE_WEBD_UI_ROOT"
+        ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "ls -la $REMOTE_WEBD_UI_DIST_PATH >/dev/null"
     else
         log "WARNING: $WEBUI_DIST_DIR not found; webd will serve fallback page."
         log "Build UI assets first with: ./scripts/local_chime.sh webui-build"
     fi
 
     log "Carrying over TLS certificate to /data if needed..."
-    ssh $SSH_OPTS "$SSH_USER@$host" "
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "
 set -e
 [ -f /etc/chime-web/tls/cert.pem ] && [ -f /etc/chime-web/tls/key.pem ] || exit 0
 [ -e /data/etc/webd-tls/cert.pem ] && [ -e /data/etc/webd-tls/key.pem ] && exit 0
@@ -293,16 +299,16 @@ mv -f /data/etc/webd-tls/cert.pem.tmp /data/etc/webd-tls/cert.pem
 "
 
     log "Starting web service..."
-    ssh $SSH_OPTS "$SSH_USER@$host" "/etc/init.d/S45webd start"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "/etc/init.d/S45webd start"
 
     sleep 2
     log "Web service status:"
     local web_status_output
-    web_status_output="$(ssh $SSH_OPTS "$SSH_USER@$host" "/etc/init.d/S45webd status || true")"
+    web_status_output="$(ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "/etc/init.d/S45webd status || true")"
     printf '%s\n' "$web_status_output"
-    if ! printf '%s\n' "$web_status_output" | grep -Eiq 'supervisor.*running|running.*supervisor'; then
+    if ! service_status_is_healthy "$web_status_output"; then
         log "Web service failed health check, rolling back webd binary..."
-        ssh $SSH_OPTS "$SSH_USER@$host" "
+        ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "
 set -e
 if [ -f $REMOTE_WEBD_BINARY_PREV_PATH ]; then
     cp $REMOTE_WEBD_BINARY_PREV_PATH $REMOTE_WEBD_BINARY_PATH
@@ -334,26 +340,106 @@ sha256_file() {
 wait_for_ssh() {
     local host="$1"
     local timeout_seconds="${2:-120}"
+    local poll_interval="${DEPLOY_POLL_INTERVAL_SECONDS:-2}"
     local elapsed=0
 
     while [ "$elapsed" -lt "$timeout_seconds" ]; do
-        if ssh $SSH_OPTS "$SSH_USER@$host" "echo online" >/dev/null 2>&1; then
+        if ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "echo online" >/dev/null 2>&1; then
             return 0
         fi
-        sleep 2
-        elapsed=$((elapsed + 2))
+        sleep "$poll_interval"
+        elapsed=$((elapsed + poll_interval))
     done
+    return 1
+}
+
+wait_for_ota_confirmation() {
+    local host="$1"
+    local timeout_seconds="${2:-60}"
+    local poll_interval="${DEPLOY_POLL_INTERVAL_SECONDS:-2}"
+    local elapsed=0
+    local state=""
+
+    while [ "$elapsed" -le "$timeout_seconds" ]; do
+        state="$(ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" '
+            if [ ! -f /data/ota/pending.env ]; then
+                result="$(sed -n "s/^LAST_RESULT=//p" /data/ota/status.env 2>/dev/null | tail -n 1)"
+                printf "cleared:%s\n" "$result"
+            elif [ ! -x /etc/init.d/S99otaconfirm ]; then
+                healthy=1
+                for svc in /etc/init.d/S99chime /etc/init.d/S45webd; do
+                    [ -x "$svc" ] || continue
+                    out="$("$svc" status 2>/dev/null || true)"
+                    printf "%s\n" "$out" | grep -Fiq "supervisor is running" || healthy=0
+                    printf "%s\n" "$out" | grep -Fiq "process is running" || healthy=0
+                done
+                if [ "$healthy" -eq 1 ]; then
+                    if /usr/local/sbin/ota-confirm >/dev/null 2>&1; then
+                        echo "cleared:confirmed"
+                    else
+                        echo "pending"
+                    fi
+                else
+                    echo "pending"
+                fi
+            else
+                echo "pending"
+            fi
+        ' 2>/dev/null || echo "ssh_error")"
+
+        case "$state" in
+            cleared:confirmed)
+                return 0
+                ;;
+            cleared:rollback_*)
+                log "OTA update was rolled back (${state#cleared:})."
+                return 1
+                ;;
+            cleared:*)
+                return 0
+                ;;
+        esac
+
+        [ "$elapsed" -lt "$timeout_seconds" ] || break
+        sleep "$poll_interval"
+        elapsed=$((elapsed + poll_interval))
+    done
+
+    log "Timed out waiting for OTA confirmation on $host."
     return 1
 }
 
 sync_ota_scripts_to_pi() {
     local host="$1"
+    local rootfs_state
+    rootfs_state="$(ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" '
+        if awk '\''$2 == "/" { opts = $4 } END { n = split(opts, a, ","); for (i = 1; i <= n; i++) if (a[i] == "ro") exit 0; exit 1 }'\'' /proc/mounts; then
+            if [ -x /usr/local/sbin/ota-install ]; then
+                echo "ro_installed"
+            else
+                echo "ro_missing"
+            fi
+        else
+            echo "rw"
+        fi
+    ')"
+
+    case "$rootfs_state" in
+        ro_installed)
+            log "Target rootfs is mounted read-only; using installed OTA scripts in /usr/local/sbin."
+            return 0
+            ;;
+        ro_missing)
+            error "Target rootfs is mounted read-only and /usr/local/sbin/ota-install is not installed"
+            ;;
+    esac
+
     [ -d "$OTA_SCRIPT_DIR" ] || error "OTA script directory missing: $OTA_SCRIPT_DIR"
     for script_name in ota-common.sh ota-install ota-confirm ota-rollback; do
         [ -f "$OTA_SCRIPT_DIR/$script_name" ] || error "Missing local OTA script: $OTA_SCRIPT_DIR/$script_name"
-        scp -O $SSH_OPTS "$OTA_SCRIPT_DIR/$script_name" "$SSH_USER@$host:/usr/local/sbin/$script_name"
+        scp -O "${SSH_OPTS[@]}" "$OTA_SCRIPT_DIR/$script_name" "$SSH_USER@$host:/usr/local/sbin/$script_name"
     done
-    ssh $SSH_OPTS "$SSH_USER@$host" "chmod +x /usr/local/sbin/ota-common.sh /usr/local/sbin/ota-install /usr/local/sbin/ota-confirm /usr/local/sbin/ota-rollback"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "chmod +x /usr/local/sbin/ota-common.sh /usr/local/sbin/ota-install /usr/local/sbin/ota-confirm /usr/local/sbin/ota-rollback"
 }
 
 cmd_firmware() {
@@ -429,24 +515,30 @@ cmd_firmware() {
     printf -v sha_escaped '%q' "$image_sha256"
     printf -v version_escaped '%q' "$fw_version"
     ota_cmd="/usr/local/sbin/ota-install --image - --size-bytes ${size_escaped} --sha256 ${sha_escaped} --version ${version_escaped} --no-reboot"
-    cat "$image_path" | ssh $SSH_OPTS "$SSH_USER@$host" "$ota_cmd"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "$ota_cmd" < "$image_path"
 
     if [ "$no_reboot" -eq 0 ]; then
         log "Rebooting device into updated slot..."
-        ssh $SSH_OPTS "$SSH_USER@$host" "reboot" >/dev/null 2>&1 || \
-            ssh $SSH_OPTS "$SSH_USER@$host" "reboot -f" >/dev/null 2>&1 || true
+        ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "reboot" >/dev/null 2>&1 || \
+            ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "reboot -f" >/dev/null 2>&1 || true
     fi
 
     if [ "$no_reboot" -eq 0 ] && [ "$wait_online" -eq 1 ]; then
-        sleep 3
+        sleep "${DEPLOY_REBOOT_WAIT_SECONDS:-3}"
         log "Waiting for device to come back online..."
-        if ! wait_for_ssh "$host" 180; then
+        if ! wait_for_ssh "$host" "${DEPLOY_SSH_TIMEOUT_SECONDS:-180}"; then
             error "Device did not return over SSH within timeout after reboot"
         fi
-        log "Confirming OTA health on device..."
-        ssh $SSH_OPTS "$SSH_USER@$host" "/usr/local/sbin/ota-confirm || true"
+        log "Waiting for OTA health confirmation on device..."
+        local confirmed=0
+        if wait_for_ota_confirmation "$host" "${DEPLOY_CONFIRM_TIMEOUT_SECONDS:-60}"; then
+            confirmed=1
+        fi
         log "Device is back online. OTA status:"
         cmd_ota_status "$host"
+        if [ "$confirmed" -ne 1 ]; then
+            error "OTA update was not confirmed healthy on $host"
+        fi
     fi
 }
 
@@ -477,14 +569,14 @@ cmd_firmware_rollback() {
         rollback_cmd="$rollback_cmd --slot $slot_escaped"
     fi
     log "Triggering firmware rollback on $host..."
-    ssh $SSH_OPTS "$SSH_USER@$host" "$rollback_cmd"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "$rollback_cmd"
 }
 
 cmd_ota_status() {
     local host="${1:-}"
     require_host "$host"
 
-    ssh $SSH_OPTS "$SSH_USER@$host" '
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" '
 echo "=== current root ==="
 awk "{print}" /proc/cmdline
 
@@ -581,21 +673,21 @@ cmd_config() {
     [ -f "$CONFIG_FILE" ] || error "Config file not found at $CONFIG_FILE"
 
     log "Deploying chime.conf to $host..."
-    scp -O $SSH_OPTS "$CONFIG_FILE" "$SSH_USER@$host:$REMOTE_CONFIG_PATH"
+    scp -O "${SSH_OPTS[@]}" "$CONFIG_FILE" "$SSH_USER@$host:$REMOTE_CONFIG_PATH"
 
     log "Restarting chime service..."
-    ssh $SSH_OPTS "$SSH_USER@$host" "/etc/init.d/S99chime restart"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "/etc/init.d/S99chime restart"
 
     sleep 2
     log "Service status:"
-    ssh $SSH_OPTS "$SSH_USER@$host" "/etc/init.d/S99chime status"
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" "/etc/init.d/S99chime status"
 }
 
 cmd_version() {
     local host="${1:-}"
     require_host "$host"
 
-    ssh $SSH_OPTS "$SSH_USER@$host" '
+    ssh "${SSH_OPTS[@]}" "$SSH_USER@$host" '
 echo "=== /etc/openchime-release ==="
 if [ -f /etc/openchime-release ]; then
     cat /etc/openchime-release
