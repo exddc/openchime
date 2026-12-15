@@ -1,9 +1,10 @@
 #include "chime/chime_service.h"
 
+#include <algorithm>
 #include <chrono>
 #include <ctime>
-#include <filesystem>
 #include <fstream>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -19,31 +20,99 @@
 
 namespace chime {
 namespace {
-constexpr int kMqttLoopTimeoutMs = 100;
-constexpr int kReconnectDelaySeconds = 1;
-constexpr int kHealthLogIntervalSeconds = 60;
-constexpr int kStartupNotificationTimeoutSeconds = 10;
-constexpr int kStartupUnknownWifiTimeoutSeconds = 30;
 constexpr std::time_t kMinimumSaneEpoch = 1704067200;
 constexpr std::size_t kMaxPayloadLogBytes = 256;
 constexpr std::size_t kMaxObservedTopics = 256;
+constexpr mode_t kObservedTopicsMode = 0644;
+
+class MosquittoMqttClient final : public MqttClient {
+  public:
+    MosquittoMqttClient(oc::logging::Logger &logger, oc::mqtt::EventHandler &handler) : client_(logger, handler) {}
+
+    bool Connect(const std::string &host, int port, const oc::mqtt::ConnectOptions &options) override {
+        return client_.Connect(host, port, options);
+    }
+
+    int Loop(int timeout_ms, int max_packets) override { return client_.Loop(timeout_ms, max_packets); }
+
+    bool Reconnect() override { return client_.Reconnect(); }
+
+    bool Disconnect() override { return client_.Disconnect(); }
+
+    bool Subscribe(const std::string &topic, int qos) override { return client_.Subscribe(topic, qos); }
+
+    bool Publish(const std::string &topic, const std::string &payload, int qos, bool retain) override {
+        return client_.Publish(topic, payload, qos, retain);
+    }
+
+    std::string LastError() const override { return client_.LastError(); }
+
+  private:
+    oc::mqtt::Client client_;
+};
 
 const char *MqttConnackString(int rc) {
-    return rc == 0 ? "Connection Accepted" : "Connection Refused";
+    switch (rc) {
+    case 0:
+        return "Connection Accepted";
+    case 1:
+        return "Connection Refused: Unacceptable Protocol Version";
+    case 2:
+        return "Connection Refused: Identifier Rejected";
+    case 3:
+        return "Connection Refused: Server Unavailable";
+    case 4:
+        return "Connection Refused: Bad Username or Password";
+    case 5:
+        return "Connection Refused: Not Authorized";
+    default:
+        return "Connection Refused";
+    }
 }
 
 const char *MqttErrorString(int rc) {
     return rc == 0 ? "No error" : "MQTT error";
 }
 
+void SleepInterruptible(std::chrono::milliseconds duration, std::chrono::milliseconds slice,
+                        const std::function<bool()> &should_stop) {
+    const auto effective_slice = std::max(std::chrono::milliseconds(1), slice);
+    const auto deadline = std::chrono::steady_clock::now() + duration;
+    while (!should_stop()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            break;
+        }
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        std::this_thread::sleep_for(std::min(effective_slice, std::max(std::chrono::milliseconds(1), remaining)));
+    }
+}
+
 } // namespace
 
 ChimeService::ChimeService(const ChimeConfig &config, oc::logging::Logger &logger, AudioPlayer &audio_player,
-                           const WifiMonitor &wifi_monitor, std::string observed_topics_path)
-    : config_(config), logger_(logger), mqtt_client_(logger, *this), audio_player_(audio_player),
-      wifi_monitor_(wifi_monitor), observed_topics_path_(std::move(observed_topics_path)) {}
+                           const WifiMonitor &wifi_monitor, std::string observed_topics_path,
+                           MqttClientFactory mqtt_client_factory, ChimeServiceTiming timing)
+    : config_(config), logger_(logger), audio_player_(audio_player), wifi_monitor_(wifi_monitor),
+      observed_topics_path_(std::move(observed_topics_path)), timing_(timing) {
+    mqtt_client_ =
+        mqtt_client_factory ? mqtt_client_factory(*this) : std::make_unique<MosquittoMqttClient>(logger_, *this);
+    if (!mqtt_client_) {
+        mqtt_client_ = std::make_unique<MosquittoMqttClient>(logger_, *this);
+    }
+}
 
 int ChimeService::Run(oc::runtime::SignalHandler &signal_handler) {
+    return RunLoop([&signal_handler]() { return signal_handler.ShouldStop(); },
+                   [&signal_handler]() { return signal_handler.LastSignal(); });
+}
+
+int ChimeService::Run(std::stop_token stop_token) {
+    return RunLoop([&stop_token]() { return stop_token.stop_requested(); }, []() { return 0; });
+}
+
+int ChimeService::RunLoop(const std::function<bool()> &should_stop, const std::function<int()> &last_signal) {
+    reset_backoff_.store(false, std::memory_order_relaxed);
     clock_was_unsynced_ = !oc::util::ClockIsSane(kMinimumSaneEpoch);
     if (clock_was_unsynced_) {
         logger_.Warn("time", "system clock appears unsynchronized (unix=" +
@@ -53,23 +122,27 @@ int ChimeService::Run(oc::runtime::SignalHandler &signal_handler) {
 
     logger_.Info("chime", "service starting (pid=" + std::to_string(getpid()) + ")");
 
+    const auto poll_slice = std::max(std::chrono::milliseconds(1), timing_.poll_slice);
+
     if (!MqttBrokerConfigured(config_)) {
         logger_.Error("mqtt", "mqtt_host is not configured; ring service waiting for setup via chime-webd. "
                               "no broker connection will be attempted");
         auto last_reminder = std::chrono::steady_clock::now();
-        while (!signal_handler.ShouldStop()) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+        while (!should_stop()) {
+            SleepInterruptible(std::chrono::seconds(1), poll_slice, should_stop);
+            if (should_stop()) {
+                break;
+            }
             const auto now = std::chrono::steady_clock::now();
-            const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - last_reminder).count();
-            if (elapsed >= kHealthLogIntervalSeconds) {
+            if (now - last_reminder >= timing_.health_log_interval) {
                 logger_.Warn("mqtt", "mqtt_host is still not configured; waiting for setup via chime-webd");
                 last_reminder = now;
             }
         }
 
-        if (signal_handler.LastSignal() != 0) {
-            logger_.Info("chime", "shutdown requested by signal " +
-                                      oc::runtime::SignalHandler::SignalName(signal_handler.LastSignal()));
+        const int sig = last_signal ? last_signal() : 0;
+        if (sig != 0) {
+            logger_.Info("chime", "shutdown requested by signal " + oc::runtime::SignalHandler::SignalName(sig));
         } else {
             logger_.Info("chime", "shutdown requested");
         }
@@ -108,6 +181,10 @@ int ChimeService::Run(oc::runtime::SignalHandler &signal_handler) {
         validate_audio_file(config_.notification_failure_sound_path, "notification failure sound");
     }
 
+    const auto min_backoff = std::max(std::chrono::milliseconds(1), timing_.reconnect_min_delay);
+    const auto max_backoff = std::max(min_backoff, timing_.reconnect_max_delay);
+    const int loop_timeout_ms = std::max(1, static_cast<int>(timing_.mqtt_loop_timeout.count()));
+
     oc::mqtt::ConnectOptions options;
     options.client_id = config_.mqtt_client_id;
     options.username = config_.mqtt_username;
@@ -118,14 +195,36 @@ int ChimeService::Run(oc::runtime::SignalHandler &signal_handler) {
     options.tls_cert_file = config_.mqtt_tls_cert_file;
     options.tls_key_file = config_.mqtt_tls_key_file;
     options.keepalive_seconds = 60;
-    options.reconnect_min_seconds = 2;
-    options.reconnect_max_seconds = 10;
+    options.reconnect_min_seconds =
+        std::max(1, static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(min_backoff).count()));
+    options.reconnect_max_seconds =
+        std::max(options.reconnect_min_seconds,
+                 static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(max_backoff).count()));
     options.reconnect_exponential_backoff = true;
 
+    std::chrono::milliseconds current_backoff = min_backoff;
+    std::optional<std::chrono::steady_clock::time_point> next_reconnect_at;
+    bool mqtt_initialized = false;
+    bool needs_reconnect = false;
+
+    const auto schedule_reconnect = [&](std::chrono::steady_clock::time_point now) {
+        const auto delay = current_backoff;
+        next_reconnect_at = now + delay;
+        needs_reconnect = true;
+        current_backoff = std::min(current_backoff * 2, max_backoff);
+        return delay;
+    };
+
     logger_.Info("mqtt", "connecting to broker");
-    if (!mqtt_client_.Connect(config_.mqtt_host, config_.mqtt_port, options)) {
-        logger_.Error("mqtt", mqtt_client_.LastError());
-        return 1;
+    if (mqtt_client_->Connect(config_.mqtt_host, config_.mqtt_port, options)) {
+        mqtt_initialized = true;
+        if (reset_backoff_.exchange(false, std::memory_order_relaxed)) {
+            current_backoff = min_backoff;
+        }
+    } else {
+        const auto delay = schedule_reconnect(std::chrono::steady_clock::now());
+        logger_.Warn("mqtt", "initial broker connect failed: " + mqtt_client_->LastError() + " (retrying in " +
+                                 std::to_string(delay.count()) + "ms)");
     }
 
     auto last_heartbeat = std::chrono::steady_clock::now();
@@ -163,45 +262,80 @@ int ChimeService::Run(oc::runtime::SignalHandler &signal_handler) {
         }
     };
 
-    while (!signal_handler.ShouldStop()) {
-        const int loop_rc = mqtt_client_.Loop(kMqttLoopTimeoutMs, 1);
-        if (signal_handler.ShouldStop()) {
-            break;
+    while (!should_stop()) {
+        if (needs_reconnect) {
+            const auto loop_now = std::chrono::steady_clock::now();
+            if (!next_reconnect_at.has_value() || loop_now >= *next_reconnect_at) {
+                reconnect_attempts_.fetch_add(1, std::memory_order_relaxed);
+                bool ok = false;
+                if (!mqtt_initialized) {
+                    logger_.Info("mqtt", "retrying initial broker connection");
+                    ok = mqtt_client_->Connect(config_.mqtt_host, config_.mqtt_port, options);
+                    if (ok) {
+                        mqtt_initialized = true;
+                    }
+                } else {
+                    ok = mqtt_client_->Reconnect();
+                }
+
+                if (reset_backoff_.exchange(false, std::memory_order_relaxed)) {
+                    current_backoff = min_backoff;
+                }
+
+                if (ok) {
+                    needs_reconnect = false;
+                    next_reconnect_at = std::nullopt;
+                    logger_.Info("mqtt", "reconnect attempt started");
+                } else {
+                    const auto delay = schedule_reconnect(std::chrono::steady_clock::now());
+                    logger_.Warn("mqtt",
+                                 mqtt_client_->LastError() + " (retrying in " + std::to_string(delay.count()) + "ms)");
+                }
+            } else {
+                const auto remaining =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(*next_reconnect_at - loop_now);
+                std::this_thread::sleep_for(std::min(poll_slice, std::max(std::chrono::milliseconds(1), remaining)));
+            }
+        } else {
+            const int loop_rc = mqtt_client_->Loop(loop_timeout_ms, 1);
+            if (reset_backoff_.exchange(false, std::memory_order_relaxed)) {
+                current_backoff = min_backoff;
+            }
+            if (should_stop()) {
+                break;
+            }
+            if (loop_rc != 0) {
+                mqtt_connected_.store(false);
+                loop_errors_.fetch_add(1, std::memory_order_relaxed);
+                const auto delay = schedule_reconnect(std::chrono::steady_clock::now());
+                logger_.Warn("mqtt",
+                             mqtt_client_->LastError() + " (reconnecting in " + std::to_string(delay.count()) + "ms)");
+            }
         }
 
-        if (loop_rc != 0) {
-            loop_errors_.fetch_add(1, std::memory_order_relaxed);
-            logger_.Warn("mqtt", mqtt_client_.LastError() + " (reconnecting)");
-            std::this_thread::sleep_for(std::chrono::seconds(kReconnectDelaySeconds));
-            reconnect_attempts_.fetch_add(1, std::memory_order_relaxed);
-            if (mqtt_client_.Reconnect()) {
-                logger_.Info("mqtt", "reconnect attempt started");
-            } else {
-                logger_.Error("mqtt", mqtt_client_.LastError());
-            }
+        if (should_stop()) {
+            break;
         }
 
         const auto now = std::chrono::steady_clock::now();
         bool wifi_state_refreshed = false;
 
         if (config_.heartbeat_interval > 0) {
-            const auto heartbeat_elapsed =
-                std::chrono::duration_cast<std::chrono::seconds>(now - last_heartbeat).count();
-            if (heartbeat_elapsed >= config_.heartbeat_interval) {
-                const std::string payload = mqtt_connected_.load() ? "alive" : "degraded";
-                if (mqtt_client_.Publish(config_.heartbeat_topic, payload, 0, false)) {
+            if (now - last_heartbeat >= std::chrono::seconds(config_.heartbeat_interval)) {
+                if (!mqtt_connected_.load()) {
+                    logger_.Warn("mqtt", "heartbeat skipped (status=degraded, mqtt disconnected)");
+                } else if (mqtt_client_->Publish(config_.heartbeat_topic, "alive", 0, false)) {
                     heartbeats_sent_.fetch_add(1, std::memory_order_relaxed);
-                    logger_.Info("mqtt", "heartbeat topic='" + config_.heartbeat_topic + "' payload='" + payload + "'");
+                    logger_.Info("mqtt", "heartbeat topic='" + config_.heartbeat_topic + "' payload='alive'");
                 } else {
-                    logger_.Warn("mqtt", mqtt_client_.LastError());
+                    logger_.Warn("mqtt", mqtt_client_->LastError());
                 }
                 last_heartbeat = now;
             }
         }
 
         if (config_.wifi_check_interval > 0) {
-            const auto wifi_elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - last_wifi_check).count();
-            if (wifi_elapsed >= config_.wifi_check_interval) {
+            if (now - last_wifi_check >= std::chrono::seconds(config_.wifi_check_interval)) {
                 refresh_wifi_state();
                 wifi_state_refreshed = true;
                 last_wifi_check = now;
@@ -215,13 +349,12 @@ int ChimeService::Run(oc::runtime::SignalHandler &signal_handler) {
             const bool wifi_state_known = last_wifi_state.has_value();
             const bool wifi_connected = wifi_state_known && WifiStateIsConnected(last_wifi_state);
             const bool mqtt_connected = mqtt_connected_.load();
-            const auto startup_elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - startup_begin).count();
 
             if (wifi_connected && mqtt_connected) {
                 logger_.Info("audio", "startup checks passed (wifi + mqtt), playing success notification");
                 PlayNotification(NotificationSoundType::kSuccess);
                 startup_notification_played = true;
-            } else if (startup_elapsed >= kStartupNotificationTimeoutSeconds) {
+            } else if (now - startup_begin >= timing_.startup_notification_timeout) {
                 if (!wifi_state_known) {
                     if (!startup_notification_unknown_logged) {
                         logger_.Info("audio", "startup checks deferred: wifi state unknown");
@@ -230,11 +363,12 @@ int ChimeService::Run(oc::runtime::SignalHandler &signal_handler) {
                     }
 
                     if (startup_unknown_wifi_begin.has_value()) {
-                        const auto unknown_wifi_elapsed =
-                            std::chrono::duration_cast<std::chrono::seconds>(now - *startup_unknown_wifi_begin).count();
-                        if (unknown_wifi_elapsed >= kStartupUnknownWifiTimeoutSeconds) {
+                        if (now - *startup_unknown_wifi_begin >= timing_.startup_unknown_wifi_timeout) {
+                            const auto unknown_timeout_s =
+                                std::chrono::duration_cast<std::chrono::seconds>(timing_.startup_unknown_wifi_timeout)
+                                    .count();
                             logger_.Warn("audio", "startup wifi state remained unknown for " +
-                                                      std::to_string(kStartupUnknownWifiTimeoutSeconds) +
+                                                      std::to_string(unknown_timeout_s) +
                                                       "s after startup timeout, playing failure notification");
                             PlayNotification(NotificationSoundType::kFailure);
                             startup_notification_played = true;
@@ -242,8 +376,9 @@ int ChimeService::Run(oc::runtime::SignalHandler &signal_handler) {
                     }
                 } else {
                     startup_unknown_wifi_begin = std::nullopt;
-                    logger_.Warn("audio", "startup checks incomplete within " +
-                                              std::to_string(kStartupNotificationTimeoutSeconds) +
+                    const auto startup_timeout_s =
+                        std::chrono::duration_cast<std::chrono::seconds>(timing_.startup_notification_timeout).count();
+                    logger_.Warn("audio", "startup checks incomplete within " + std::to_string(startup_timeout_s) +
                                               "s, playing failure notification");
                     PlayNotification(NotificationSoundType::kFailure);
                     startup_notification_played = true;
@@ -251,8 +386,7 @@ int ChimeService::Run(oc::runtime::SignalHandler &signal_handler) {
             }
         }
 
-        const auto health_elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - last_health).count();
-        if (health_elapsed >= kHealthLogIntervalSeconds) {
+        if (now - last_health >= timing_.health_log_interval) {
             const bool clock_sane = oc::util::ClockIsSane(kMinimumSaneEpoch);
             if (clock_was_unsynced_ && clock_sane) {
                 logger_.Info("time", "system clock synchronized");
@@ -263,15 +397,17 @@ int ChimeService::Run(oc::runtime::SignalHandler &signal_handler) {
         }
     }
 
-    if (signal_handler.LastSignal() != 0) {
-        logger_.Info("chime", "shutdown requested by signal " +
-                                  oc::runtime::SignalHandler::SignalName(signal_handler.LastSignal()));
+    const int sig = last_signal ? last_signal() : 0;
+    if (sig != 0) {
+        logger_.Info("chime", "shutdown requested by signal " + oc::runtime::SignalHandler::SignalName(sig));
     } else {
         logger_.Info("chime", "shutdown requested");
     }
 
-    if (!mqtt_client_.Disconnect()) {
-        logger_.Warn("mqtt", mqtt_client_.LastError());
+    if (mqtt_initialized && !needs_reconnect) {
+        if (!mqtt_client_->Disconnect()) {
+            logger_.Warn("mqtt", mqtt_client_->LastError());
+        }
     }
 
     logger_.Info("chime", "service stopped");
@@ -287,12 +423,13 @@ void ChimeService::OnConnect(int rc) {
     }
 
     mqtt_connected_ = true;
+    reset_backoff_.store(true, std::memory_order_relaxed);
     logger_.Info("mqtt", "connected");
     for (const auto &topic : config_.mqtt_topics) {
-        if (mqtt_client_.Subscribe(topic, config_.mqtt_subscribe_qos)) {
+        if (mqtt_client_->Subscribe(topic, config_.mqtt_subscribe_qos)) {
             logger_.Info("mqtt", "subscribed topic='" + topic + "' qos=" + std::to_string(config_.mqtt_subscribe_qos));
         } else {
-            logger_.Error("mqtt", mqtt_client_.LastError());
+            logger_.Error("mqtt", mqtt_client_->LastError());
         }
     }
 }
@@ -386,46 +523,16 @@ bool ChimeService::PersistObservedTopics(std::string *error) const {
         return false;
     }
 
-    const std::filesystem::path topics_path(observed_topics_path_);
-    const std::filesystem::path parent = topics_path.parent_path();
-    std::error_code ec;
-    std::filesystem::create_directories(parent, ec);
-    if (ec) {
-        *error = "create directories failed: " + ec.message();
-        return false;
-    }
-
-    const std::filesystem::path temp_path = topics_path.string() + ".tmp";
-    std::ofstream out(temp_path, std::ios::trunc);
-    if (!out.is_open()) {
-        *error = "failed to open temp topics file";
-        return false;
-    }
-
+    std::string content;
     for (const auto &topic : observed_topics_) {
-        out << topic << "\n";
+        content += topic;
+        content.push_back('\n');
     }
-    out.flush();
-    if (!out.good()) {
-        *error = "failed writing topics";
-        return false;
-    }
-    out.close();
-
-    std::filesystem::rename(temp_path, topics_path, ec);
-    if (ec) {
-        std::filesystem::remove(temp_path, ec);
-        *error = "rename temp topics file failed: " + ec.message();
-        return false;
-    }
-    return true;
+    return oc::util::AtomicWriteFile(observed_topics_path_, content, kObservedTopicsMode, error);
 }
 
 bool ChimeService::WifiStateIsConnected(const std::optional<WifiState> &state) const {
-    if (!state.has_value()) {
-        return false;
-    }
-    return state->interface_present && state->operstate == "up" && state->carrier == 1;
+    return state.has_value() && state->IsConnected();
 }
 
 void ChimeService::PlayNotification(NotificationSoundType type) {
@@ -452,7 +559,7 @@ void ChimeService::LogWifiState(const WifiState &state) const {
         message += " carrier=" + std::to_string(state.carrier);
     }
 
-    if (state.operstate == "up" && state.carrier == 1) {
+    if (state.IsConnected()) {
         logger_.Info("wifi", message);
     } else {
         logger_.Warn("wifi", message + " (connectivity degraded)");

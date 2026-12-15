@@ -10,6 +10,7 @@ add_executable(
   config_migrate_test.cpp
   sound_name_test.cpp
   chime_service_ring_test.cpp
+  wifi_monitor_test.cpp
   apply_manager_test.cpp
   aplay_audio_player_test.cpp)
 
