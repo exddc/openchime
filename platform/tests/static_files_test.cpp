@@ -131,4 +131,45 @@ TEST_SUITE("static_files") {
         CHECK(spa_response->status == 404);
         CHECK(spa_response->body.find("nope") == std::string::npos);
     }
+
+    TEST_CASE("serves index and hashed assets when root_dir has a trailing slash") {
+        const ScopedTempDir tmp;
+        const auto root = tmp.path() / "ui";
+        std::filesystem::create_directories(root / "assets");
+        {
+            std::ofstream index(root / "index.html");
+            index << "<html>trailing</html>";
+        }
+        {
+            std::ofstream asset(root / "assets" / "app-abc123.js");
+            asset << "export const ok = true;";
+        }
+        tmp.WriteFile("secret.txt", "nope");
+
+        const std::string root_with_slash = root.string() + "/";
+
+        oc::http::HttpRequest index_request;
+        index_request.method = "GET";
+        index_request.path = "/";
+        const auto index_response = oc::http::ServeStaticUi(root_with_slash, index_request);
+        REQUIRE(index_response.has_value());
+        CHECK(index_response->status == 200);
+        CHECK(index_response->body == "<html>trailing</html>");
+
+        oc::http::HttpRequest asset_request;
+        asset_request.method = "GET";
+        asset_request.path = "/assets/app-abc123.js";
+        const auto asset_response = oc::http::ServeStaticUi(root_with_slash, asset_request);
+        REQUIRE(asset_response.has_value());
+        CHECK(asset_response->status == 200);
+        CHECK(asset_response->body == "export const ok = true;");
+        CHECK(asset_response->cache_control.find("immutable") != std::string::npos);
+
+        oc::http::HttpRequest traversal;
+        traversal.method = "GET";
+        traversal.path = "/../secret.txt";
+        const auto traversal_response = oc::http::ServeStaticUi(root_with_slash, traversal);
+        REQUIRE(traversal_response.has_value());
+        CHECK(traversal_response->status == 404);
+    }
 }

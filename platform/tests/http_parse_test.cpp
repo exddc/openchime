@@ -157,4 +157,60 @@ TEST_SUITE("http_parse") {
         CHECK(raw.find("Content-Length: " + std::to_string(response.body.size()) + "\r\n") != std::string::npos);
         CHECK(raw.find("\r\n\r\n{\"error\":\"bad_request\"}") != std::string::npos);
     }
+
+    TEST_CASE("rejects NUL bytes in headers via streaming reader while allowing binary NUL bodies") {
+        std::string nul_header = "GET / HTTP/1.1\r\nHost: chime.local\r\nX-Test: a";
+        nul_header.push_back('\0');
+        nul_header += "b\r\n\r\n";
+
+        oc::http::HttpRequest request;
+        std::string error;
+        CHECK_FALSE(oc::http::ReadHttpRequest(ReaderFromString(nul_header, 5), &request, &error));
+        CHECK(error == "invalid request");
+
+        std::string binary_body("RIFF\0\0\0\0WAVE", 12);
+        std::string raw_binary =
+            "POST /api/v1/sounds HTTP/1.1\r\nContent-Type: audio/wav\r\nContent-Length: 12\r\n\r\n" + binary_body;
+        const auto parsed = oc::http::ParseHttpRequest(raw_binary);
+        REQUIRE(parsed.success);
+        CHECK(parsed.request.body == binary_body);
+    }
+
+    TEST_CASE("enforces strict CRLF lines and RFC 9110 header field names") {
+        CHECK_FALSE(oc::http::ParseHttpRequest("GET / HTTP/1.1\r\nHost : chime.local\r\n\r\n").success);
+        CHECK_FALSE(oc::http::ParseHttpRequest("GET / HTTP/1.1\r\nBad(Name): value\r\n\r\n").success);
+        CHECK_FALSE(oc::http::ParseHttpRequest("GET / HTTP/1.1\nHost: chime.local\r\n\r\n").success);
+        CHECK_FALSE(oc::http::ParseHttpRequest("GET / HTTP/1.1\r\nHost: chime.local\nX-Evil: 1\r\n\r\n").success);
+        CHECK_FALSE(oc::http::ParseHttpRequest("GET / HTTP/1.1\r\nHost: chime.local\rX-Evil: 1\r\n\r\n").success);
+    }
+
+    TEST_CASE("blocks CRLF header injection and formats extended status texts") {
+        oc::http::HttpResponse response;
+        response.status = 413;
+        response.content_type = "text/plain\r\nX-Injected: bad";
+        response.cache_control = "no-cache\nX-Injected-2: bad";
+        response.set_cookies = {
+            "session=ok; Path=/; HttpOnly",
+            "evil=1\r\nSet-Cookie: hijacked=1",
+        };
+        response.body = "too large";
+
+        const std::string raw = oc::http::FormatHttpResponse(response);
+        CHECK(raw.find("HTTP/1.1 413 Content Too Large\r\n") == 0);
+        CHECK(raw.find("Content-Type: application/octet-stream\r\n") != std::string::npos);
+        CHECK(raw.find("Cache-Control: no-store\r\n") != std::string::npos);
+        CHECK(raw.find("Set-Cookie: session=ok; Path=/; HttpOnly\r\n") != std::string::npos);
+        CHECK(raw.find("X-Injected") == std::string::npos);
+        CHECK(raw.find("hijacked") == std::string::npos);
+
+        oc::http::HttpResponse created;
+        created.status = 201;
+        created.body = "{}";
+        CHECK(oc::http::FormatHttpResponse(created).find("HTTP/1.1 201 Created\r\n") == 0);
+
+        oc::http::HttpResponse no_content;
+        no_content.status = 204;
+        no_content.body.clear();
+        CHECK(oc::http::FormatHttpResponse(no_content).find("HTTP/1.1 204 No Content\r\n") == 0);
+    }
 }

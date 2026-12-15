@@ -2,6 +2,7 @@
 #define OC_HTTP_TLS_SERVER_H
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -19,6 +20,8 @@ class Logger;
 
 namespace oc::http {
 
+inline constexpr std::chrono::milliseconds kDefaultRequestTimeout{15000};
+
 using RequestHandler = std::function<HttpResponse(const HttpRequest &)>;
 using RequestPredicate = std::function<bool(const HttpRequest &)>;
 
@@ -30,6 +33,7 @@ struct TlsServerConfig {
     std::string cert_organization;
     std::string cert_common_name = "localhost";
     std::string log_component = "http";
+    std::chrono::milliseconds request_timeout{kDefaultRequestTimeout};
 };
 
 class TlsServer {
@@ -62,6 +66,7 @@ class TlsServer {
     void ReleaseConnection(void *ssl, int client_fd);
     void UnregisterClientFd(int client_fd);
     void InterruptClients();
+    void CloseWakeupPipe();
     bool EnsureTlsMaterial(std::string *error) const;
     bool IsSlowRequest(const HttpRequest &request) const;
     HttpResponse InvokeHandler(const HttpRequest &request) const;
@@ -74,6 +79,7 @@ class TlsServer {
 
     std::atomic<bool> running_{false};
     int listen_fd_ = -1;
+    int wakeup_pipe_[2] = {-1, -1};
     void *ssl_ctx_ = nullptr;
     std::thread accept_thread_;
     std::thread hash_thread_;

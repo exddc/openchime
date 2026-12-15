@@ -9,6 +9,7 @@
 #include <ctime>
 #include <exception>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -16,15 +17,20 @@
 #include <vector>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
-#include <openssl/bn.h>
+#include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
+#include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -32,9 +38,59 @@
 #include "oc/http/http.h"
 #include "oc/http/json_http.h"
 #include "oc/logging/logger.h"
+#include "oc/util/filesystem.h"
 
 namespace oc::http {
 namespace {
+
+template <typename T, void (*Deleter)(T *)> struct OpenSslDeleter {
+    void operator()(T *ptr) const {
+        if (ptr != nullptr) {
+            Deleter(ptr);
+        }
+    }
+};
+
+using EvpPkeyCtxPtr = std::unique_ptr<EVP_PKEY_CTX, OpenSslDeleter<EVP_PKEY_CTX, EVP_PKEY_CTX_free>>;
+using EvpPkeyPtr = std::unique_ptr<EVP_PKEY, OpenSslDeleter<EVP_PKEY, EVP_PKEY_free>>;
+using X509Ptr = std::unique_ptr<X509, OpenSslDeleter<X509, X509_free>>;
+using BioPtr = std::unique_ptr<BIO, OpenSslDeleter<BIO, BIO_free_all>>;
+
+bool SetCloseOnExec(int fd) {
+    const int flags = fcntl(fd, F_GETFD);
+    if (flags < 0) {
+        return false;
+    }
+    return fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0;
+}
+
+bool SetNonBlocking(int fd, bool non_blocking) {
+    const int flags = fcntl(fd, F_GETFL);
+    if (flags < 0) {
+        return false;
+    }
+    const int updated = non_blocking ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+    return fcntl(fd, F_SETFL, updated) == 0;
+}
+
+bool CreateWakeupPipe(int fds[2]) {
+#ifdef __linux__
+    return pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0;
+#else
+    if (pipe(fds) != 0) {
+        return false;
+    }
+    if (!SetCloseOnExec(fds[0]) || !SetCloseOnExec(fds[1]) || !SetNonBlocking(fds[0], true) ||
+        !SetNonBlocking(fds[1], true)) {
+        close(fds[0]);
+        close(fds[1]);
+        fds[0] = -1;
+        fds[1] = -1;
+        return false;
+    }
+    return true;
+#endif
+}
 
 bool WriteAllSsl(SSL *ssl, const std::string &data) {
     std::size_t offset = 0;
@@ -64,149 +120,131 @@ bool IsStaleGeneratedCertificate(const std::string &cert_path, const std::string
     if (file == nullptr) {
         return false;
     }
-    X509 *cert = PEM_read_X509(file, nullptr, nullptr, nullptr);
+    X509Ptr cert(PEM_read_X509(file, nullptr, nullptr, nullptr));
     std::fclose(file);
-    if (cert == nullptr) {
+    if (!cert) {
         return false;
     }
-    const bool stale = X509_check_issued(cert, cert) == X509_V_OK &&
-                       SubjectText(cert, NID_organizationName) == organization &&
-                       SubjectText(cert, NID_commonName) != common_name;
-    X509_free(cert);
-    return stale;
+    return X509_check_issued(cert.get(), cert.get()) == X509_V_OK &&
+           SubjectText(cert.get(), NID_organizationName) == organization &&
+           SubjectText(cert.get(), NID_commonName) != common_name;
 }
 
 bool GenerateSelfSignedCertificate(const std::string &cert_path, const std::string &key_path,
                                    const std::string &organization, const std::string &common_name,
                                    std::string *error) {
-    EVP_PKEY *pkey = EVP_PKEY_new();
-    if (pkey == nullptr) {
+    EvpPkeyCtxPtr keygen_ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
+    if (!keygen_ctx) {
         if (error != nullptr) {
-            *error = "EVP_PKEY_new failed";
+            *error = "EVP_PKEY_CTX_new_id failed";
         }
         return false;
     }
 
-    RSA *rsa = RSA_new();
-    BIGNUM *exponent = BN_new();
-    X509 *cert = nullptr;
-    X509_NAME *name = nullptr;
-    FILE *key_file = nullptr;
-    FILE *cert_file = nullptr;
-
-    bool success = false;
-
-    if (rsa == nullptr || exponent == nullptr) {
+    EVP_PKEY *raw_pkey = nullptr;
+    if (EVP_PKEY_keygen_init(keygen_ctx.get()) <= 0 || EVP_PKEY_CTX_set_rsa_keygen_bits(keygen_ctx.get(), 2048) <= 0 ||
+        EVP_PKEY_keygen(keygen_ctx.get(), &raw_pkey) <= 0 || raw_pkey == nullptr) {
         if (error != nullptr) {
-            *error = "RSA allocation failed";
+            *error = "EVP_PKEY_keygen failed";
         }
-        goto cleanup;
+        return false;
     }
+    EvpPkeyPtr pkey(raw_pkey);
 
-    if (BN_set_word(exponent, RSA_F4) != 1) {
-        if (error != nullptr) {
-            *error = "BN_set_word failed";
-        }
-        goto cleanup;
-    }
-
-    if (RSA_generate_key_ex(rsa, 2048, exponent, nullptr) != 1) {
-        if (error != nullptr) {
-            *error = "RSA_generate_key_ex failed";
-        }
-        goto cleanup;
-    }
-
-    if (EVP_PKEY_assign_RSA(pkey, rsa) != 1) {
-        if (error != nullptr) {
-            *error = "EVP_PKEY_assign_RSA failed";
-        }
-        goto cleanup;
-    }
-    rsa = nullptr;
-
-    cert = X509_new();
-    if (cert == nullptr) {
+    X509Ptr cert(X509_new());
+    if (!cert) {
         if (error != nullptr) {
             *error = "X509_new failed";
         }
-        goto cleanup;
+        return false;
     }
 
-    X509_set_version(cert, 2);
-    ASN1_INTEGER_set(X509_get_serialNumber(cert), static_cast<long>(time(nullptr)));
-    X509_gmtime_adj(X509_get_notBefore(cert), 0);
-    X509_gmtime_adj(X509_get_notAfter(cert), 60L * 60L * 24L * 365L * 10L);
-    X509_set_pubkey(cert, pkey);
-
-    name = X509_get_subject_name(cert);
-    X509_NAME_add_entry_by_txt(name, "C", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("US"), -1, -1, 0);
-    if (!organization.empty()) {
-        X509_NAME_add_entry_by_txt(name, "O", MBSTRING_ASC,
-                                   reinterpret_cast<const unsigned char *>(organization.c_str()), -1, -1, 0);
+    if (X509_set_version(cert.get(), 2) != 1 ||
+        ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), static_cast<long>(std::time(nullptr))) != 1 ||
+        X509_gmtime_adj(X509_getm_notBefore(cert.get()), 0) == nullptr ||
+        X509_gmtime_adj(X509_getm_notAfter(cert.get()), 60L * 60L * 24L * 365L * 10L) == nullptr ||
+        X509_set_pubkey(cert.get(), pkey.get()) != 1) {
+        if (error != nullptr) {
+            *error = "X509 initialization failed";
+        }
+        return false;
     }
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(common_name.c_str()),
-                               -1, -1, 0);
-    X509_set_issuer_name(cert, name);
 
-    if (X509_sign(cert, pkey, EVP_sha256()) == 0) {
+    X509_NAME *name = X509_get_subject_name(cert.get());
+    if (name == nullptr ||
+        X509_NAME_add_entry_by_txt(name, "C", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("US"), -1, -1, 0) !=
+            1 ||
+        (!organization.empty() &&
+         X509_NAME_add_entry_by_txt(name, "O", MBSTRING_ASC,
+                                    reinterpret_cast<const unsigned char *>(organization.c_str()), -1, -1, 0) != 1) ||
+        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                   reinterpret_cast<const unsigned char *>(common_name.c_str()), -1, -1, 0) != 1 ||
+        X509_set_issuer_name(cert.get(), name) != 1) {
+        if (error != nullptr) {
+            *error = "X509 subject setup failed";
+        }
+        return false;
+    }
+
+    if (X509_sign(cert.get(), pkey.get(), EVP_sha256()) == 0) {
         if (error != nullptr) {
             *error = "X509_sign failed";
         }
-        goto cleanup;
+        return false;
     }
 
-    key_file = fopen(key_path.c_str(), "w");
-    if (key_file == nullptr) {
+    BioPtr key_bio(BIO_new(BIO_s_mem()));
+    BioPtr cert_bio(BIO_new(BIO_s_mem()));
+    if (!key_bio || !cert_bio) {
         if (error != nullptr) {
-            *error = "failed to open key file";
+            *error = "BIO_new failed";
         }
-        goto cleanup;
+        return false;
     }
-    if (PEM_write_PrivateKey(key_file, pkey, nullptr, nullptr, 0, nullptr, nullptr) != 1) {
+    if (PEM_write_bio_PrivateKey(key_bio.get(), pkey.get(), nullptr, nullptr, 0, nullptr, nullptr) != 1) {
         if (error != nullptr) {
-            *error = "PEM_write_PrivateKey failed";
+            *error = "PEM_write_bio_PrivateKey failed";
         }
-        goto cleanup;
+        return false;
     }
-
-    cert_file = fopen(cert_path.c_str(), "w");
-    if (cert_file == nullptr) {
+    if (PEM_write_bio_X509(cert_bio.get(), cert.get()) != 1) {
         if (error != nullptr) {
-            *error = "failed to open cert file";
+            *error = "PEM_write_bio_X509 failed";
         }
-        goto cleanup;
+        return false;
     }
-    if (PEM_write_X509(cert_file, cert) != 1) {
+
+    char *key_data = nullptr;
+    const long key_len = BIO_get_mem_data(key_bio.get(), &key_data);
+    char *cert_data = nullptr;
+    const long cert_len = BIO_get_mem_data(cert_bio.get(), &cert_data);
+    if (key_data == nullptr || key_len <= 0 || cert_data == nullptr || cert_len <= 0) {
         if (error != nullptr) {
-            *error = "PEM_write_X509 failed";
+            *error = "failed to serialize TLS material";
         }
-        goto cleanup;
+        return false;
     }
 
-    chmod(key_path.c_str(), 0600);
-    chmod(cert_path.c_str(), 0644);
-    success = true;
+    std::string key_pem(key_data, static_cast<std::size_t>(key_len));
+    const std::string cert_pem(cert_data, static_cast<std::size_t>(cert_len));
 
-cleanup:
-    if (key_file != nullptr) {
-        fclose(key_file);
+    std::string write_error;
+    const bool key_ok = oc::util::AtomicWriteFile(key_path, key_pem, 0600, &write_error);
+    OPENSSL_cleanse(key_pem.data(), key_pem.size());
+    if (!key_ok) {
+        if (error != nullptr) {
+            *error = "failed to write key file: " + write_error;
+        }
+        return false;
     }
-    if (cert_file != nullptr) {
-        fclose(cert_file);
+    if (!oc::util::AtomicWriteFile(cert_path, cert_pem, 0644, &write_error)) {
+        if (error != nullptr) {
+            *error = "failed to write cert file: " + write_error;
+        }
+        return false;
     }
-    if (rsa != nullptr) {
-        RSA_free(rsa);
-    }
-    if (exponent != nullptr) {
-        BN_free(exponent);
-    }
-    if (cert != nullptr) {
-        X509_free(cert);
-    }
-    EVP_PKEY_free(pkey);
 
-    return success;
+    return true;
 }
 
 constexpr int kHandlerWorkers = 2;
@@ -214,12 +252,15 @@ constexpr int kHandshakeTimeoutSeconds = 10;
 constexpr std::size_t kMaxPendingClients = 16;
 constexpr std::size_t kMaxHashJobs = 4;
 
-void SetSocketTimeout(int fd, int seconds) {
-    struct timeval timeout {};
-    timeout.tv_sec = seconds;
-    timeout.tv_usec = 0;
+void SetSocketTimeoutsMs(int fd, std::int64_t timeout_ms, bool set_send) {
+    const std::int64_t clamped_ms = std::max<std::int64_t>(1, timeout_ms);
+    struct timeval timeout{};
+    timeout.tv_sec = static_cast<time_t>(clamped_ms / 1000);
+    timeout.tv_usec = static_cast<suseconds_t>((clamped_ms % 1000) * 1000);
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    if (set_send) {
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    }
 }
 
 } // namespace
@@ -244,8 +285,7 @@ bool TlsServer::Start() {
         return false;
     }
 
-    SSL_load_error_strings();
-    OpenSSL_add_ssl_algorithms();
+    OPENSSL_init_ssl(0, nullptr);
     std::signal(SIGPIPE, SIG_IGN);
 
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
@@ -254,68 +294,92 @@ bool TlsServer::Start() {
         return false;
     }
 
+    auto fail_start = [&]() -> bool {
+        if (listen_fd_ >= 0) {
+            close(listen_fd_);
+            listen_fd_ = -1;
+        }
+        CloseWakeupPipe();
+        SSL_CTX_free(ctx);
+        return false;
+    };
+
     SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
 
     if (SSL_CTX_use_certificate_file(ctx, config_.cert_path.c_str(), SSL_FILETYPE_PEM) != 1) {
         logger_.Error(config_.log_component, "failed to load TLS certificate from " + config_.cert_path);
-        SSL_CTX_free(ctx);
-        return false;
+        return fail_start();
     }
 
     if (SSL_CTX_use_PrivateKey_file(ctx, config_.key_path.c_str(), SSL_FILETYPE_PEM) != 1) {
         logger_.Error(config_.log_component, "failed to load TLS private key from " + config_.key_path);
-        SSL_CTX_free(ctx);
-        return false;
+        return fail_start();
     }
 
+    if (SSL_CTX_check_private_key(ctx) != 1) {
+        logger_.Error(config_.log_component, "TLS private key does not match certificate");
+        return fail_start();
+    }
+
+    if (!CreateWakeupPipe(wakeup_pipe_)) {
+        logger_.Error(config_.log_component, "wakeup pipe creation failed");
+        return fail_start();
+    }
+
+#ifdef SOCK_CLOEXEC
+    listen_fd_ = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
     listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
+#endif
     if (listen_fd_ < 0) {
         logger_.Error(config_.log_component, "socket() failed");
-        SSL_CTX_free(ctx);
-        return false;
+        return fail_start();
+    }
+
+#ifndef SOCK_CLOEXEC
+    if (!SetCloseOnExec(listen_fd_)) {
+        logger_.Error(config_.log_component, "failed to set FD_CLOEXEC on listen socket");
+        return fail_start();
+    }
+#endif
+
+    if (!SetNonBlocking(listen_fd_, true)) {
+        logger_.Error(config_.log_component, "failed to set O_NONBLOCK on listen socket");
+        return fail_start();
     }
 
     const int reuse = 1;
     setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 
-    struct sockaddr_in address {};
+    struct sockaddr_in address{};
     address.sin_family = AF_INET;
-    address.sin_port = htons(static_cast<uint16_t>(port_));
+    address.sin_port = htons(static_cast<uint16_t>(config_.port));
     if (inet_pton(AF_INET, config_.bind_address.c_str(), &address.sin_addr) != 1) {
         logger_.Error(config_.log_component, "invalid bind address: " + config_.bind_address);
-        close(listen_fd_);
-        listen_fd_ = -1;
-        SSL_CTX_free(ctx);
-        return false;
+        return fail_start();
     }
 
     if (bind(listen_fd_, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)) != 0) {
-        logger_.Error(config_.log_component, "bind() failed on " + config_.bind_address + ":" + std::to_string(port_));
-        close(listen_fd_);
-        listen_fd_ = -1;
-        SSL_CTX_free(ctx);
-        return false;
+        logger_.Error(config_.log_component,
+                      "bind() failed on " + config_.bind_address + ":" + std::to_string(config_.port));
+        return fail_start();
     }
 
-    if (port_ == 0) {
-        struct sockaddr_in actual {};
+    if (config_.port == 0) {
+        struct sockaddr_in actual{};
         socklen_t actual_len = sizeof(actual);
         if (getsockname(listen_fd_, reinterpret_cast<struct sockaddr *>(&actual), &actual_len) != 0) {
             logger_.Error(config_.log_component, "getsockname() failed after bind");
-            close(listen_fd_);
-            listen_fd_ = -1;
-            SSL_CTX_free(ctx);
-            return false;
+            return fail_start();
         }
         port_ = static_cast<int>(ntohs(actual.sin_port));
+    } else {
+        port_ = config_.port;
     }
 
     if (listen(listen_fd_, 16) != 0) {
         logger_.Error(config_.log_component, "listen() failed");
-        close(listen_fd_);
-        listen_fd_ = -1;
-        SSL_CTX_free(ctx);
-        return false;
+        return fail_start();
     }
 
     ssl_ctx_ = ctx;
@@ -342,10 +406,12 @@ void TlsServer::Stop() {
         return;
     }
 
-    if (listen_fd_ >= 0) {
-        shutdown(listen_fd_, SHUT_RDWR);
-        close(listen_fd_);
-        listen_fd_ = -1;
+    if (wakeup_pipe_[1] >= 0) {
+        const char wake = 'x';
+        ssize_t written = 0;
+        do {
+            written = write(wakeup_pipe_[1], &wake, 1);
+        } while (written < 0 && errno == EINTR);
     }
 
     InterruptClients();
@@ -355,6 +421,12 @@ void TlsServer::Stop() {
     if (accept_thread_.joinable()) {
         accept_thread_.join();
     }
+
+    if (listen_fd_ >= 0) {
+        close(listen_fd_);
+        listen_fd_ = -1;
+    }
+    CloseWakeupPipe();
 
     for (auto &worker : workers_) {
         if (worker.joinable()) {
@@ -394,17 +466,29 @@ void TlsServer::Stop() {
         SSL_CTX_free(static_cast<SSL_CTX *>(ssl_ctx_));
         ssl_ctx_ = nullptr;
     }
+}
 
-    EVP_cleanup();
+void TlsServer::CloseWakeupPipe() {
+    if (wakeup_pipe_[0] >= 0) {
+        close(wakeup_pipe_[0]);
+        wakeup_pipe_[0] = -1;
+    }
+    if (wakeup_pipe_[1] >= 0) {
+        close(wakeup_pipe_[1]);
+        wakeup_pipe_[1] = -1;
+    }
 }
 
 void TlsServer::AcceptLoop() {
     while (running_.load()) {
-        struct sockaddr_in client_addr {};
-        socklen_t client_len = sizeof(client_addr);
-        const int client_fd = accept(listen_fd_, reinterpret_cast<struct sockaddr *>(&client_addr), &client_len);
+        struct pollfd fds[2] = {};
+        fds[0].fd = listen_fd_;
+        fds[0].events = POLLIN;
+        fds[1].fd = wakeup_pipe_[0];
+        fds[1].events = POLLIN;
 
-        if (client_fd < 0) {
+        const int ready = poll(fds, 2, -1);
+        if (ready < 0) {
             if (errno == EINTR) {
                 continue;
             }
@@ -414,8 +498,50 @@ void TlsServer::AcceptLoop() {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             continue;
         }
+        if ((fds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0 || !running_.load()) {
+            break;
+        }
+        if ((fds[0].revents & (POLLERR | POLLNVAL)) != 0) {
+            if (!running_.load()) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
+        if ((fds[0].revents & POLLIN) == 0) {
+            continue;
+        }
 
-        EnqueueClient(client_fd);
+        for (;;) {
+            struct sockaddr_in client_addr{};
+            socklen_t client_len = sizeof(client_addr);
+#ifdef __linux__
+            const int client_fd =
+                accept4(listen_fd_, reinterpret_cast<struct sockaddr *>(&client_addr), &client_len, SOCK_CLOEXEC);
+#else
+            const int client_fd = accept(listen_fd_, reinterpret_cast<struct sockaddr *>(&client_addr), &client_len);
+#endif
+            if (client_fd < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) {
+                    break;
+                }
+                if (!running_.load()) {
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                break;
+            }
+#ifndef __linux__
+            if (!SetCloseOnExec(client_fd) || !SetNonBlocking(client_fd, false)) {
+                close(client_fd);
+                continue;
+            }
+#endif
+            EnqueueClient(client_fd);
+        }
     }
 }
 
@@ -524,7 +650,11 @@ void TlsServer::InterruptClients() {
 }
 
 void TlsServer::HandleConnection(int client_fd) {
-    SetSocketTimeout(client_fd, kHandshakeTimeoutSeconds);
+    const auto request_timeout = config_.request_timeout.count() > 0 ? config_.request_timeout : kDefaultRequestTimeout;
+    const auto deadline = std::chrono::steady_clock::now() + request_timeout;
+    const std::int64_t handshake_timeout_ms =
+        std::min<std::int64_t>(static_cast<std::int64_t>(kHandshakeTimeoutSeconds) * 1000, request_timeout.count());
+    SetSocketTimeoutsMs(client_fd, handshake_timeout_ms, true);
 
     SSL *ssl = SSL_new(static_cast<SSL_CTX *>(ssl_ctx_));
     if (ssl == nullptr) {
@@ -540,16 +670,45 @@ void TlsServer::HandleConnection(int client_fd) {
 
     HttpRequest request;
     std::string read_error;
-    const HttpReadFn reader = [ssl](char *buffer, std::size_t length) {
+    bool io_failed = false;
+    const HttpReadFn reader = [ssl, client_fd, deadline, &io_failed](char *buffer, std::size_t length) -> int {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            io_failed = true;
+            return -1;
+        }
+        const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        if (remaining_ms <= 0) {
+            io_failed = true;
+            return -1;
+        }
+        if (SSL_pending(ssl) == 0) {
+            SetSocketTimeoutsMs(client_fd, remaining_ms, false);
+        }
         const int to_read = static_cast<int>(std::min(length, static_cast<std::size_t>(16384)));
-        return SSL_read(ssl, buffer, to_read);
+        const int bytes = SSL_read(ssl, buffer, to_read);
+        if (bytes <= 0) {
+            io_failed = true;
+            return bytes;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            io_failed = true;
+            return -1;
+        }
+        return bytes;
     };
     if (!ReadHttpRequest(reader, &request, &read_error)) {
+        if (io_failed) {
+            ReleaseConnection(ssl, client_fd);
+            return;
+        }
+        SetSocketTimeoutsMs(client_fd, static_cast<std::int64_t>(kHandshakeTimeoutSeconds) * 1000, true);
         CompleteConnection(ssl, client_fd, JsonHttpError(400, "bad_request", read_error));
         return;
     }
+    SetSocketTimeoutsMs(client_fd, static_cast<std::int64_t>(kHandshakeTimeoutSeconds) * 1000, true);
 
-    struct sockaddr_in peer {};
+    struct sockaddr_in peer{};
     socklen_t peer_len = sizeof(peer);
     char ip[INET_ADDRSTRLEN] = {};
     if (getpeername(client_fd, reinterpret_cast<struct sockaddr *>(&peer), &peer_len) == 0 &&
@@ -591,20 +750,26 @@ bool TlsServer::EnsureTlsMaterial(std::string *error) const {
     }
 
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(config_.cert_path).parent_path(), ec);
-    if (ec) {
-        if (error != nullptr) {
-            *error = "failed to create cert directory: " + ec.message();
+    const auto cert_parent = std::filesystem::path(config_.cert_path).parent_path();
+    if (!cert_parent.empty()) {
+        std::filesystem::create_directories(cert_parent, ec);
+        if (ec) {
+            if (error != nullptr) {
+                *error = "failed to create cert directory: " + ec.message();
+            }
+            return false;
         }
-        return false;
     }
 
-    std::filesystem::create_directories(std::filesystem::path(config_.key_path).parent_path(), ec);
-    if (ec) {
-        if (error != nullptr) {
-            *error = "failed to create key directory: " + ec.message();
+    const auto key_parent = std::filesystem::path(config_.key_path).parent_path();
+    if (!key_parent.empty()) {
+        std::filesystem::create_directories(key_parent, ec);
+        if (ec) {
+            if (error != nullptr) {
+                *error = "failed to create key directory: " + ec.message();
+            }
+            return false;
         }
-        return false;
     }
 
     return GenerateSelfSignedCertificate(config_.cert_path, config_.key_path, config_.cert_organization,
