@@ -51,13 +51,13 @@ std::string TlsExchange(const std::string &bind_address, int port, const std::st
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(fd >= 0);
 
-    struct timeval timeout_tv{};
+    timeval timeout_tv{};
     timeout_tv.tv_sec = static_cast<time_t>(timeout.count());
     timeout_tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout_tv, sizeof(timeout_tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout_tv, sizeof(timeout_tv));
 
-    struct sockaddr_in address{};
+    sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<uint16_t>(port));
     REQUIRE(inet_pton(AF_INET, bind_address.c_str(), &address.sin_addr) == 1);
@@ -207,7 +207,7 @@ TEST_SUITE("tls_server") {
 
         int fd = socket(AF_INET, SOCK_STREAM, 0);
         REQUIRE(fd >= 0);
-        struct sockaddr_in address{};
+        sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_port = htons(static_cast<uint16_t>(server.port()));
         REQUIRE(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
@@ -353,11 +353,11 @@ TEST_SUITE("tls_server") {
 
         StartAndStop(logger, config);
 
-        struct stat key_st{};
+        struct stat key_st = {};
         REQUIRE(stat((tmp.path() / "key.pem").c_str(), &key_st) == 0);
         CHECK((key_st.st_mode & 0777) == 0600);
 
-        struct stat cert_st{};
+        struct stat cert_st = {};
         REQUIRE(stat((tmp.path() / "cert.pem").c_str(), &cert_st) == 0);
         CHECK((cert_st.st_mode & 0777) == 0644);
     }
@@ -405,12 +405,12 @@ TEST_SUITE("tls_server") {
             if (fd < 0) {
                 return std::string("socket_failed");
             }
-            struct timeval timeout_tv{};
+            timeval timeout_tv{};
             timeout_tv.tv_sec = 2;
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout_tv, sizeof(timeout_tv));
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout_tv, sizeof(timeout_tv));
 
-            struct sockaddr_in address{};
+            sockaddr_in address{};
             address.sin_family = AF_INET;
             address.sin_port = htons(static_cast<uint16_t>(port));
             inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
@@ -463,6 +463,44 @@ TEST_SUITE("tls_server") {
         CHECK(elapsed < std::chrono::seconds(3));
         CHECK(slow_resp_1.empty());
         CHECK(slow_resp_2.empty());
+
+        auto raw_tcp_trickle_client = [port = server.port()]() {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            if (fd < 0) {
+                return false;
+            }
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_port = htons(static_cast<uint16_t>(port));
+            inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+            if (connect(fd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)) != 0) {
+                close(fd);
+                return false;
+            }
+            const std::array<uint8_t, 16> partial_record = {0x16, 0x03, 0x01, 0x00, 0x40, 0x01, 0x00, 0x00,
+                                                            0x3c, 0x03, 0x03, 0x00, 0x01, 0x02, 0x03, 0x04};
+            for (const uint8_t byte : partial_record) {
+                if (send(fd, &byte, 1, 0) <= 0) {
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            }
+            close(fd);
+            return true;
+        };
+
+        std::thread r1(raw_tcp_trickle_client);
+        std::thread r2(raw_tcp_trickle_client);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        const auto raw_started = std::chrono::steady_clock::now();
+        const std::string ok_after_raw =
+            TlsExchange("127.0.0.1", server.port(), "GET /api/v1/ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        const auto raw_elapsed = std::chrono::steady_clock::now() - raw_started;
+        r1.join();
+        r2.join();
+
+        CHECK(ok_after_raw.find("HTTP/1.1 200 OK\r\n") == 0);
+        CHECK(raw_elapsed < std::chrono::seconds(2));
         server.Stop();
     }
 
@@ -499,7 +537,7 @@ TEST_SUITE("tls_server") {
 
         int probe_fd = socket(AF_INET, SOCK_STREAM, 0);
         REQUIRE(probe_fd >= 0);
-        struct sockaddr_in address{};
+        sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_port = htons(static_cast<uint16_t>(port));
         REQUIRE(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);

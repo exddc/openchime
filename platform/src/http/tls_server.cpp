@@ -92,15 +92,83 @@ bool CreateWakeupPipe(int fds[2]) {
 #endif
 }
 
-bool WriteAllSsl(SSL *ssl, const std::string &data) {
-    std::size_t offset = 0;
-    while (offset < data.size()) {
-        const int written =
-            SSL_write(ssl, data.data() + offset, static_cast<int>(std::min<std::size_t>(data.size() - offset, 16384)));
-        if (written <= 0) {
+bool WaitForSslIo(int fd, int ssl_error, std::chrono::steady_clock::time_point deadline) {
+    short events = 0;
+    if (ssl_error == SSL_ERROR_WANT_READ) {
+        events = POLLIN;
+    } else if (ssl_error == SSL_ERROR_WANT_WRITE) {
+        events = POLLOUT;
+    } else {
+        return false;
+    }
+
+    for (;;) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
             return false;
         }
-        offset += static_cast<std::size_t>(written);
+        const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        const int timeout_ms = static_cast<int>(std::clamp<std::int64_t>(remaining_ms, 1, 60000));
+        pollfd pfd = {};
+        pfd.fd = fd;
+        pfd.events = events;
+        const int rc = poll(&pfd, 1, timeout_ms);
+        if (rc < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (rc == 0) {
+            continue;
+        }
+        if ((pfd.revents & POLLNVAL) != 0) {
+            return false;
+        }
+        return true;
+    }
+}
+
+bool SslAcceptWithDeadline(SSL *ssl, int fd, std::chrono::steady_clock::time_point deadline) {
+    for (;;) {
+        const int rc = SSL_accept(ssl);
+        if (rc == 1) {
+            return true;
+        }
+        if (!WaitForSslIo(fd, SSL_get_error(ssl, rc), deadline)) {
+            return false;
+        }
+    }
+}
+
+int SslReadWithDeadline(SSL *ssl, int fd, char *buffer, int length, std::chrono::steady_clock::time_point deadline) {
+    for (;;) {
+        const int bytes = SSL_read(ssl, buffer, length);
+        if (bytes > 0) {
+            return bytes;
+        }
+        const int ssl_error = SSL_get_error(ssl, bytes);
+        if (ssl_error == SSL_ERROR_ZERO_RETURN) {
+            return 0;
+        }
+        if (!WaitForSslIo(fd, ssl_error, deadline)) {
+            return -1;
+        }
+    }
+}
+
+bool WriteAllSsl(SSL *ssl, int fd, const std::string &data, std::chrono::steady_clock::time_point deadline) {
+    std::size_t offset = 0;
+    while (offset < data.size()) {
+        const int chunk = static_cast<int>(std::min<std::size_t>(data.size() - offset, 16384));
+        const int written = SSL_write(ssl, data.data() + offset, chunk);
+        if (written > 0) {
+            offset += static_cast<std::size_t>(written);
+            continue;
+        }
+        if (!WaitForSslIo(fd, SSL_get_error(ssl, written), deadline)) {
+            return false;
+        }
     }
     return true;
 }
@@ -248,20 +316,9 @@ bool GenerateSelfSignedCertificate(const std::string &cert_path, const std::stri
 }
 
 constexpr int kHandlerWorkers = 2;
-constexpr int kHandshakeTimeoutSeconds = 10;
+constexpr auto kResponseWriteTimeout = std::chrono::seconds(10);
 constexpr std::size_t kMaxPendingClients = 16;
 constexpr std::size_t kMaxHashJobs = 4;
-
-void SetSocketTimeoutsMs(int fd, std::int64_t timeout_ms, bool set_send) {
-    const std::int64_t clamped_ms = std::max<std::int64_t>(1, timeout_ms);
-    struct timeval timeout{};
-    timeout.tv_sec = static_cast<time_t>(clamped_ms / 1000);
-    timeout.tv_usec = static_cast<suseconds_t>((clamped_ms % 1000) * 1000);
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    if (set_send) {
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-    }
-}
 
 } // namespace
 
@@ -351,7 +408,7 @@ bool TlsServer::Start() {
     const int reuse = 1;
     setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 
-    struct sockaddr_in address{};
+    sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<uint16_t>(config_.port));
     if (inet_pton(AF_INET, config_.bind_address.c_str(), &address.sin_addr) != 1) {
@@ -366,7 +423,7 @@ bool TlsServer::Start() {
     }
 
     if (config_.port == 0) {
-        struct sockaddr_in actual{};
+        sockaddr_in actual{};
         socklen_t actual_len = sizeof(actual);
         if (getsockname(listen_fd_, reinterpret_cast<struct sockaddr *>(&actual), &actual_len) != 0) {
             logger_.Error(config_.log_component, "getsockname() failed after bind");
@@ -513,11 +570,11 @@ void TlsServer::AcceptLoop() {
         }
 
         for (;;) {
-            struct sockaddr_in client_addr{};
+            sockaddr_in client_addr{};
             socklen_t client_len = sizeof(client_addr);
 #ifdef __linux__
-            const int client_fd =
-                accept4(listen_fd_, reinterpret_cast<struct sockaddr *>(&client_addr), &client_len, SOCK_CLOEXEC);
+            const int client_fd = accept4(listen_fd_, reinterpret_cast<struct sockaddr *>(&client_addr), &client_len,
+                                          SOCK_CLOEXEC | SOCK_NONBLOCK);
 #else
             const int client_fd = accept(listen_fd_, reinterpret_cast<struct sockaddr *>(&client_addr), &client_len);
 #endif
@@ -535,7 +592,7 @@ void TlsServer::AcceptLoop() {
                 break;
             }
 #ifndef __linux__
-            if (!SetCloseOnExec(client_fd) || !SetNonBlocking(client_fd, false)) {
+            if (!SetCloseOnExec(client_fd) || !SetNonBlocking(client_fd, true)) {
                 close(client_fd);
                 continue;
             }
@@ -621,7 +678,12 @@ bool TlsServer::EnqueueHashJob(int client_fd, void *ssl, HttpRequest request) {
 
 void TlsServer::CompleteConnection(void *ssl, int client_fd, const HttpResponse &response) {
     if (ssl != nullptr) {
-        WriteAllSsl(static_cast<SSL *>(ssl), FormatHttpResponse(response));
+        const auto write_timeout =
+            config_.request_timeout.count() > 0
+                ? std::min<std::chrono::milliseconds>(config_.request_timeout, kResponseWriteTimeout)
+                : kResponseWriteTimeout;
+        const auto write_deadline = std::chrono::steady_clock::now() + write_timeout;
+        WriteAllSsl(static_cast<SSL *>(ssl), client_fd, FormatHttpResponse(response), write_deadline);
     }
     ReleaseConnection(ssl, client_fd);
 }
@@ -652,9 +714,6 @@ void TlsServer::InterruptClients() {
 void TlsServer::HandleConnection(int client_fd) {
     const auto request_timeout = config_.request_timeout.count() > 0 ? config_.request_timeout : kDefaultRequestTimeout;
     const auto deadline = std::chrono::steady_clock::now() + request_timeout;
-    const std::int64_t handshake_timeout_ms =
-        std::min<std::int64_t>(static_cast<std::int64_t>(kHandshakeTimeoutSeconds) * 1000, request_timeout.count());
-    SetSocketTimeoutsMs(client_fd, handshake_timeout_ms, true);
 
     SSL *ssl = SSL_new(static_cast<SSL_CTX *>(ssl_ctx_));
     if (ssl == nullptr) {
@@ -663,7 +722,7 @@ void TlsServer::HandleConnection(int client_fd) {
     }
 
     SSL_set_fd(ssl, client_fd);
-    if (SSL_accept(ssl) <= 0) {
+    if (!SslAcceptWithDeadline(ssl, client_fd, deadline)) {
         ReleaseConnection(ssl, client_fd);
         return;
     }
@@ -672,28 +731,11 @@ void TlsServer::HandleConnection(int client_fd) {
     std::string read_error;
     bool io_failed = false;
     const HttpReadFn reader = [ssl, client_fd, deadline, &io_failed](char *buffer, std::size_t length) -> int {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) {
-            io_failed = true;
-            return -1;
-        }
-        const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-        if (remaining_ms <= 0) {
-            io_failed = true;
-            return -1;
-        }
-        if (SSL_pending(ssl) == 0) {
-            SetSocketTimeoutsMs(client_fd, remaining_ms, false);
-        }
         const int to_read = static_cast<int>(std::min(length, static_cast<std::size_t>(16384)));
-        const int bytes = SSL_read(ssl, buffer, to_read);
+        const int bytes = SslReadWithDeadline(ssl, client_fd, buffer, to_read, deadline);
         if (bytes <= 0) {
             io_failed = true;
             return bytes;
-        }
-        if (std::chrono::steady_clock::now() >= deadline) {
-            io_failed = true;
-            return -1;
         }
         return bytes;
     };
@@ -702,13 +744,11 @@ void TlsServer::HandleConnection(int client_fd) {
             ReleaseConnection(ssl, client_fd);
             return;
         }
-        SetSocketTimeoutsMs(client_fd, static_cast<std::int64_t>(kHandshakeTimeoutSeconds) * 1000, true);
         CompleteConnection(ssl, client_fd, JsonHttpError(400, "bad_request", read_error));
         return;
     }
-    SetSocketTimeoutsMs(client_fd, static_cast<std::int64_t>(kHandshakeTimeoutSeconds) * 1000, true);
 
-    struct sockaddr_in peer{};
+    sockaddr_in peer{};
     socklen_t peer_len = sizeof(peer);
     char ip[INET_ADDRSTRLEN] = {};
     if (getpeername(client_fd, reinterpret_cast<struct sockaddr *>(&peer), &peer_len) == 0 &&
