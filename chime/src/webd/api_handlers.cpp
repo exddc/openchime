@@ -1,13 +1,8 @@
 #include "chime/webd_api.h"
 
 #include <algorithm>
-#include <array>
-#include <cerrno>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -17,7 +12,6 @@
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -113,7 +107,7 @@ bool IsValidPcmWav(std::string_view body) {
         cursor = chunk_end + padding;
     }
 
-    if (cursor != body.size() || !have_fmt || !have_data) {
+    if (!have_fmt || !have_data) {
         return false;
     }
     if (audio_format != 1 || (channels != 1 && channels != 2) || sample_rate == 0 ||
@@ -122,134 +116,6 @@ bool IsValidPcmWav(std::string_view body) {
     }
     const std::size_t frame_bytes = static_cast<std::size_t>(channels) * static_cast<std::size_t>(bits_per_sample / 8);
     return data_size % frame_bytes == 0;
-}
-
-std::filesystem::path ResolveAtomicTarget(const std::filesystem::path &path) {
-    std::error_code ec;
-    if (!std::filesystem::is_symlink(path, ec) || ec) {
-        return path;
-    }
-    std::filesystem::path target = std::filesystem::read_symlink(path, ec);
-    if (ec) {
-        return path;
-    }
-    if (target.is_relative()) {
-        target = path.parent_path() / target;
-    }
-    return target.lexically_normal();
-}
-
-void FsyncDirectory(const std::filesystem::path &directory) {
-    const int dir_fd = open(directory.c_str(), O_RDONLY | O_DIRECTORY);
-    if (dir_fd < 0) {
-        return;
-    }
-    fsync(dir_fd);
-    close(dir_fd);
-}
-
-bool AtomicCopyFile(const std::filesystem::path &source, const std::filesystem::path &destination, mode_t mode,
-                    std::string *error) {
-    const std::filesystem::path target = ResolveAtomicTarget(destination);
-    const std::filesystem::path directory =
-        target.parent_path().empty() ? std::filesystem::path(".") : target.parent_path();
-
-    std::error_code ec;
-    std::filesystem::create_directories(directory, ec);
-    if (ec) {
-        if (error != nullptr) {
-            *error = "failed to create directory '" + directory.string() + "': " + ec.message();
-        }
-        return false;
-    }
-
-    const int src_fd = open(source.c_str(), O_RDONLY);
-    if (src_fd < 0) {
-        if (error != nullptr) {
-            *error = "failed to open source '" + source.string() + "': " + std::strerror(errno);
-        }
-        return false;
-    }
-
-    const std::string template_path = (directory / (target.filename().string() + ".tmpXXXXXX")).string();
-    std::vector<char> temp_path(template_path.begin(), template_path.end());
-    temp_path.push_back('\0');
-
-    const int dst_fd = mkstemp(temp_path.data());
-    if (dst_fd < 0) {
-        const int saved_errno = errno;
-        close(src_fd);
-        if (error != nullptr) {
-            *error = "mkstemp failed for '" + target.string() + "': " + std::strerror(saved_errno);
-        }
-        return false;
-    }
-
-    const auto fail = [&](const std::string &message) {
-        close(src_fd);
-        close(dst_fd);
-        std::remove(temp_path.data());
-        if (error != nullptr) {
-            *error = message;
-        }
-        return false;
-    };
-
-    if (fchmod(dst_fd, mode) != 0) {
-        return fail("fchmod failed for temp file: " + std::string(std::strerror(errno)));
-    }
-
-    std::array<char, 16384> buffer{};
-    for (;;) {
-        const ssize_t bytes_read = read(src_fd, buffer.data(), buffer.size());
-        if (bytes_read < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return fail("read failed for '" + source.string() + "': " + std::strerror(errno));
-        }
-        if (bytes_read == 0) {
-            break;
-        }
-        std::size_t offset = 0;
-        const auto total = static_cast<std::size_t>(bytes_read);
-        while (offset < total) {
-            const ssize_t written = write(dst_fd, buffer.data() + offset, total - offset);
-            if (written < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                return fail("write failed for temp file: " + std::string(std::strerror(errno)));
-            }
-            offset += static_cast<std::size_t>(written);
-        }
-    }
-
-    if (fsync(dst_fd) != 0) {
-        return fail("fsync failed for temp file: " + std::string(std::strerror(errno)));
-    }
-
-    close(src_fd);
-    if (close(dst_fd) != 0) {
-        const int saved_errno = errno;
-        std::remove(temp_path.data());
-        if (error != nullptr) {
-            *error = "close failed for temp file: " + std::string(std::strerror(saved_errno));
-        }
-        return false;
-    }
-
-    if (std::rename(temp_path.data(), target.c_str()) != 0) {
-        const int saved_errno = errno;
-        std::remove(temp_path.data());
-        if (error != nullptr) {
-            *error = "rename failed for '" + target.string() + "': " + std::strerror(saved_errno);
-        }
-        return false;
-    }
-
-    FsyncDirectory(directory);
-    return true;
 }
 
 std::string MimeTypeOnly(const std::string &content_type) {
@@ -309,7 +175,7 @@ void TrySeedDefaultRingSound(const std::string &ring_sounds_dir, const std::stri
     }
 
     std::string copy_error;
-    if (!AtomicCopyFile(source_path, target_path, kRingSoundFileMode, &copy_error)) {
+    if (!oc::util::AtomicCopyFile(source_path.string(), target_path.string(), kRingSoundFileMode, &copy_error)) {
         logger.Warn("webd", "failed to seed default ring sound: " + copy_error);
     }
 }
@@ -796,7 +662,7 @@ HttpResponse WebApi::HandleSelectRingSound(const HttpRequest &request) {
 
     const std::filesystem::path target_path(active_ring_sound_path_);
     std::string activate_error;
-    if (!AtomicCopyFile(source, target_path, kRingSoundFileMode, &activate_error)) {
+    if (!oc::util::AtomicCopyFile(source.string(), target_path.string(), kRingSoundFileMode, &activate_error)) {
         return JsonHttpError(500, "activate_failed", activate_error);
     }
 

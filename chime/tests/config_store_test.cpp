@@ -62,8 +62,8 @@ TEST_SUITE("config_store") {
         CHECK(wpa_text.find("psk=" + hex_psk + "\n") != std::string::npos);
         CHECK(wpa_text.find("\"" + hex_psk + "\"") == std::string::npos);
 
-        struct stat conf_st{};
-        struct stat wpa_st{};
+        struct stat conf_st = {};
+        struct stat wpa_st = {};
         REQUIRE(::stat(conf.c_str(), &conf_st) == 0);
         REQUIRE(::stat(wpa.c_str(), &wpa_st) == 0);
         CHECK((conf_st.st_mode & 0777) == 0600);
