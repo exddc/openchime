@@ -4,6 +4,7 @@ add_executable(
   web_api_test.cpp
   web_auth_test.cpp
   web_server_test.cpp
+  config_store_test.cpp
   chime_config_test.cpp
   config_schema_contract_test.cpp
   config_constraints_test.cpp

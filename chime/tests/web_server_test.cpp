@@ -1,8 +1,11 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
+#include <future>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -38,13 +41,13 @@ std::string TlsExchange(const std::string &bind_address, int port, const std::st
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(fd >= 0);
 
-    struct timeval timeout_tv {};
+    struct timeval timeout_tv{};
     timeout_tv.tv_sec = static_cast<time_t>(timeout.count());
     timeout_tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout_tv, sizeof(timeout_tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout_tv, sizeof(timeout_tv));
 
-    struct sockaddr_in address {};
+    struct sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<uint16_t>(port));
     REQUIRE(inet_pton(AF_INET, bind_address.c_str(), &address.sin_addr) == 1);
@@ -88,18 +91,20 @@ std::string TlsExchange(const std::string &bind_address, int port, const std::st
 struct ChimeHttps {
     oc::process::FakeRunner process_runner;
     chime::webd::ConfigStore store;
-    oc::wifi::WifiScanner scanner;
+    std::unique_ptr<oc::wifi::WifiScanner> scanner;
     chime::webd::ApplyManager apply;
     chime::webd::AuthStore auth;
     chime::webd::WebApi api;
     oc::http::TlsServer server;
 
-    ChimeHttps(oc::logging::Logger &logger, const ScopedTempDir &tmp, chime::webd::AuthStoreOptions auth_options)
+    ChimeHttps(oc::logging::Logger &logger, const ScopedTempDir &tmp, chime::webd::AuthStoreOptions auth_options,
+               std::unique_ptr<oc::wifi::WifiScanner> custom_scanner = nullptr)
         : process_runner(), store(logger, (tmp.path() / "chime.conf").string(), (tmp.path() / "wpa.conf").string()),
-          scanner(logger, "wlan0"),
+          scanner(custom_scanner ? std::move(custom_scanner)
+                                 : std::make_unique<oc::wifi::WifiScanner>(logger, "wlan0")),
           apply(logger, process_runner, oc::process::Command{"true", {}}, oc::process::Command{"true", {}}),
           auth(logger, std::move(auth_options)),
-          api(logger, store, scanner, apply, auth, (tmp.path() / "ui").string(), (tmp.path() / "topics.txt").string(),
+          api(logger, store, *scanner, apply, auth, (tmp.path() / "ui").string(), (tmp.path() / "topics.txt").string(),
               (tmp.path() / "sounds").string(), (tmp.path() / "ring.wav").string()),
           server(
               logger, MakeTlsConfig(tmp), [this](const oc::http::HttpRequest &request) { return api.Handle(request); },
@@ -116,6 +121,28 @@ struct ChimeHttps {
         config.log_component = "webd";
         return config;
     }
+};
+
+class SlowWifiScanner final : public oc::wifi::WifiScanner {
+  public:
+    SlowWifiScanner(oc::logging::Logger &logger, std::chrono::milliseconds delay, std::promise<void> &entered)
+        : WifiScanner(logger, "wlan0"), delay_(delay), entered_(entered) {}
+
+    oc::wifi::WifiScanResult Scan() const override {
+        if (!signaled_.exchange(true)) {
+            entered_.set_value();
+        }
+        std::this_thread::sleep_for(delay_);
+        oc::wifi::WifiScanResult result;
+        result.success = true;
+        result.networks.push_back({"LabNet", -42, "WPA2"});
+        return result;
+    }
+
+  private:
+    std::chrono::milliseconds delay_;
+    std::promise<void> &entered_;
+    mutable std::atomic<bool> signaled_{false};
 };
 
 } // namespace
@@ -234,7 +261,7 @@ TEST_SUITE("web_server_tls") {
 
         int fd = socket(AF_INET, SOCK_STREAM, 0);
         REQUIRE(fd >= 0);
-        struct sockaddr_in address {};
+        struct sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_port = htons(static_cast<uint16_t>(server.port()));
         REQUIRE(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
@@ -246,5 +273,66 @@ TEST_SUITE("web_server_tls") {
         const auto elapsed = std::chrono::steady_clock::now() - started;
         CHECK(elapsed < std::chrono::seconds(1));
         close(fd);
+    }
+
+    TEST_CASE("config GET stays responsive while a slow Wi-Fi scan runs") {
+        const ScopedTempDir tmp;
+        tmp.WriteFile("chime.conf", kCoreConfig);
+        NullLogger logger;
+        chime::webd::AuthStoreOptions auth_options;
+        auth_options.auth_dir = (tmp.path() / "auth").string();
+        auth_options.bootstrap_password = "test-password-ok";
+        auth_options.pbkdf2_iterations = 2;
+
+        std::promise<void> scan_entered;
+        auto scan_entered_future = scan_entered.get_future();
+        auto slow_scanner = std::make_unique<SlowWifiScanner>(logger, std::chrono::milliseconds(450), scan_entered);
+        ChimeHttps https(logger, tmp, auth_options, std::move(slow_scanner));
+        auto &server = https.server;
+
+        REQUIRE(server.Start());
+
+        const std::string login =
+            TlsExchange("127.0.0.1", server.port(),
+                        "POST /api/v1/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                        "Content-Length: 31\r\n\r\n{\"password\":\"test-password-ok\"}");
+        REQUIRE(login.find("HTTP/1.1 200 OK\r\n") == 0);
+        const auto session_pos = login.find("Set-Cookie: chime_session=");
+        REQUIRE(session_pos != std::string::npos);
+        const auto session_end = login.find(';', session_pos);
+        REQUIRE(session_end != std::string::npos);
+        const std::string session_cookie =
+            login.substr(session_pos + std::string("Set-Cookie: ").size(),
+                         session_end - (session_pos + std::string("Set-Cookie: ").size()));
+
+        std::string scan_response;
+        std::chrono::milliseconds scan_ms{0};
+        std::thread scan_thread([&]() {
+            const auto started = std::chrono::steady_clock::now();
+            scan_response = TlsExchange(
+                "127.0.0.1", server.port(),
+                "GET /api/v1/wifi/scan HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: " + session_cookie + "\r\n\r\n");
+            scan_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+        });
+
+        REQUIRE(scan_entered_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+
+        const auto config_started = std::chrono::steady_clock::now();
+        const std::string config_response = TlsExchange(
+            "127.0.0.1", server.port(),
+            "GET /api/v1/config/core HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: " + session_cookie + "\r\n\r\n");
+        const auto config_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - config_started);
+
+        scan_thread.join();
+        server.Stop();
+
+        INFO("scan_ms=", scan_ms.count(), " config_ms=", config_ms.count());
+        CHECK(scan_response.find("HTTP/1.1 200 OK\r\n") == 0);
+        CHECK(scan_response.find("\"LabNet\"") != std::string::npos);
+        CHECK(config_response.find("HTTP/1.1 200 OK\r\n") == 0);
+        CHECK(config_response.find("\"mqtt_host\"") != std::string::npos);
+        CHECK(scan_ms >= std::chrono::milliseconds(400));
+        CHECK(config_ms < std::chrono::milliseconds(100));
     }
 }

@@ -124,6 +124,8 @@ std::string StatusText(int code) {
         return "Not Implemented";
     case 503:
         return "Service Unavailable";
+    case 507:
+        return "Insufficient Storage";
     default:
         return "Error";
     }
