@@ -6,12 +6,22 @@ POST_IMAGE="$SCRIPT_DIR/../buildroot/board/raspberrypizero2w/post_image.sh"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 mkdir -p "$TMP_DIR/host/bin" "$TMP_DIR/support/scripts"
-cat > "$TMP_DIR/host/bin/dtc" <<'MOCK'
+if REAL_DTC="$(command -v dtc)"; then
+    ln -s "$REAL_DTC" "$TMP_DIR/host/bin/dtc"
+    export EXPECT_NONEMPTY_DTBO=1
+elif [ "${CI:-}" = "true" ] || [ "${REQUIRE_DTC:-0}" = "1" ]; then
+    echo 'ERROR: dtc not found in PATH' >&2
+    exit 1
+else
+    cat > "$TMP_DIR/host/bin/dtc" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 while [ "$1" != -o ]; do shift; done
 : > "$2"
 MOCK
+    chmod +x "$TMP_DIR/host/bin/dtc"
+    export EXPECT_NONEMPTY_DTBO=0
+fi
 cat > "$TMP_DIR/host/bin/mkfs.ext4" <<'MOCK'
 #!/usr/bin/env bash
 exit 0
@@ -21,10 +31,14 @@ cat > "$TMP_DIR/support/scripts/genimage.sh" <<'MOCK'
 set -eu
 grep -q "\"$EXPECTED_DTB\"" "$2"
 [ -f "$BINARIES_DIR/$EXPECTED_DTB" ]
-[ -f "$BINARIES_DIR/rpi-firmware/overlays/openchime-ring-audio.dtbo" ]
+if [ "${EXPECT_NONEMPTY_DTBO:-0}" = "1" ]; then
+    [ -s "$BINARIES_DIR/rpi-firmware/overlays/openchime-ring-audio.dtbo" ]
+else
+    [ -f "$BINARIES_DIR/rpi-firmware/overlays/openchime-ring-audio.dtbo" ]
+fi
 [ -f "$BINARIES_DIR/data.ext4" ]
 MOCK
-chmod +x "$TMP_DIR/host/bin/"* "$TMP_DIR/support/scripts/genimage.sh"
+chmod +x "$TMP_DIR/host/bin/mkfs.ext4" "$TMP_DIR/support/scripts/genimage.sh"
 export HOST_DIR="$TMP_DIR/host"
 export PATH="$HOST_DIR/bin:$PATH"
 export DATA_IMAGE_SIZE_MIB=1
