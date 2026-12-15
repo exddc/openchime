@@ -230,6 +230,7 @@ oc::process::Result WifiScanner::RunCommand(const std::string &executable, std::
     request.command.executable = ResolveExecutable(executable);
     request.command.arguments = std::move(arguments);
     request.timeout = timeout;
+    request.graceful_shutdown = std::chrono::milliseconds(0);
     request.capture_stdout = true;
     request.capture_stderr = true;
     request.max_output_bytes = options_.max_output_bytes;

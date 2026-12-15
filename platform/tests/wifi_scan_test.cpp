@@ -261,6 +261,7 @@ TEST_SUITE("wifi_scan") {
             if (name == "wpa_cli" &&
                 request.command.arguments == std::vector<std::string>{"-i", "wlan0", "scan_results"}) {
                 ++results_attempts;
+                CHECK(request.graceful_shutdown == std::chrono::milliseconds(0));
                 timeouts.push_back(request.timeout);
                 return SucceededWith("bssid / frequency / signal level / flags / ssid\n");
             }
