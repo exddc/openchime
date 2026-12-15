@@ -11,6 +11,7 @@ on:
       - "webui/**"
       - "scripts/**"
       - "buildroot/**"
+      - "hardware/**"
       - ".github/workflows/chime-ci.yml"
       - ".clang-format"
       - ".clang-tidy"
@@ -27,6 +28,7 @@ on:
       - "webui/**"
       - "scripts/**"
       - "buildroot/**"
+      - "hardware/**"
       - ".github/workflows/chime-ci.yml"
       - ".clang-format"
       - ".clang-tidy"
@@ -103,6 +105,14 @@ jobs:
           bun test
           bun run build
           bash ../buildroot/board/common/assert_chime_web_ui_dist.sh dist
+
+      - name: Verify hardware wiring and SVGs
+        working-directory: scripts/wiring
+        run: |
+          bun install --frozen-lockfile
+          bun test
+          bun render.ts --check ../../hardware/chime/wiring.yml ../../hardware/ring/wiring-*.yml
+          bun verify.ts
 
       - name: Determine CI file scope
         run: |
