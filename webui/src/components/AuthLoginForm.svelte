@@ -8,7 +8,7 @@
   export let onSubmit: () => Promise<void>;
 </script>
 
-<section class="card">
+<section class="card auth-card">
   <h1>Sign in</h1>
   <p>This administration API requires the device password.</p>
   <form
@@ -16,16 +16,26 @@
       await onSubmit();
     }}
   >
-    <label for="login_password">Admin password</label>
-    <input
-      id="login_password"
-      type="password"
-      bind:value={loginPassword}
-      autocomplete="current-password"
-      required
-    />
+    <div class="field">
+      <label for="login_password">Admin password</label>
+      <input
+        id="login_password"
+        type="password"
+        bind:value={loginPassword}
+        autocomplete="current-password"
+        disabled={authBusy}
+        required
+      />
+    </div>
     <div class="button-row">
-      <button type="submit" disabled={authBusy}>Sign in</button>
+      <button type="submit" disabled={authBusy}>
+        {#if authBusy}
+          <span class="btn-spinner" aria-hidden="true"></span>
+          Signing in…
+        {:else}
+          Sign in
+        {/if}
+      </button>
     </div>
   </form>
   <MessageBanner text={messageText} isError={messageIsError} />

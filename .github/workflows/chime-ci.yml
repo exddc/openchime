@@ -100,6 +100,7 @@ jobs:
           expected="$(tr -d '[:space:]' < ../buildroot/bun-version)"
           test "$(bun --version)" = "$expected"
           bun install --frozen-lockfile
+          bun run check
           bun test
           bun run build
           bash ../buildroot/board/common/assert_chime_web_ui_dist.sh dist

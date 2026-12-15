@@ -1,35 +1,30 @@
 export const MAX_RING_SOUND_BYTES = 2 * 1024 * 1024;
+export const MAX_RING_SOUND_NAME_LENGTH = 128;
+
+const SOUND_NAME_PREFIX = "ring-";
+const SOUND_NAME_SUFFIX = ".wav";
+const MAX_SOUND_STEM_LENGTH =
+  MAX_RING_SOUND_NAME_LENGTH -
+  SOUND_NAME_PREFIX.length -
+  SOUND_NAME_SUFFIX.length;
 
 export function buildUploadSoundName(originalName: string): string {
-  const lower = originalName.toLowerCase();
-  const normalized = lower
+  const withoutExtension = originalName
+    .trim()
+    .toLowerCase()
+    .replace(/\.wav$/i, "");
+  const withoutPrefix = withoutExtension.replace(/^ring[-._]+/, "");
+  const normalized = withoutPrefix
     .replace(/[^a-z0-9_.-]+/g, "-")
     .replace(/[-._]{2,}/g, "-")
     .replace(/^[._-]+/, "")
     .replace(/[._-]+$/, "");
+  const truncated = normalized
+    .slice(0, MAX_SOUND_STEM_LENGTH)
+    .replace(/[._-]+$/, "");
+  const stem = truncated || "custom";
 
-  const withExtension = normalized.endsWith(".wav")
-    ? normalized
-    : `${normalized}.wav`;
-
-  const withoutPrefix = withExtension.replace(/^ring-/, "");
-  const candidate = `ring-${withoutPrefix}`;
-
-  const cleaned = candidate
-    .replace(/[^a-z0-9_.-]+/g, "-")
-    .replace(/[-._]{2,}/g, "-")
-    .replace(/^[-._]+/, "")
-    .replace(/[-._]+$/, "");
-
-  if (!cleaned || cleaned === "ring" || cleaned === "ring.wav") {
-    return "ring-custom.wav";
-  }
-
-  if (!cleaned.endsWith(".wav")) {
-    return `${cleaned}.wav`;
-  }
-
-  return cleaned;
+  return `${SOUND_NAME_PREFIX}${stem}${SOUND_NAME_SUFFIX}`;
 }
 
 export function isWavFile(file: File): boolean {

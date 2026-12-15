@@ -1,25 +1,39 @@
 import { describe, expect, test } from "bun:test";
 import {
   MAX_RING_SOUND_BYTES,
+  MAX_RING_SOUND_NAME_LENGTH,
   buildUploadSoundName,
   isWavFile,
 } from "./ring-sound";
 
 describe("buildUploadSoundName", () => {
-  test("prefixes a cleaned wav name with ring-", () => {
-    expect(buildUploadSoundName("Doorbell Tone.WAV")).toBe(
-      "ring-doorbell-tone.wav",
-    );
+  test.each([
+    ["Doorbell Tone.WAV", "ring-doorbell-tone.wav"],
+    ["ring-front-door.wav", "ring-front-door.wav"],
+    ["!!!", "ring-custom.wav"],
+    ["", "ring-custom.wav"],
+    [".wav", "ring-custom.wav"],
+    ["ring-.wav", "ring-custom.wav"],
+    ["foo..bar.wav", "ring-foo-bar.wav"],
+  ])("normalizes %j to %j", (input, expected) => {
+    expect(buildUploadSoundName(input)).toBe(expected);
   });
 
-  test("does not double the ring- prefix", () => {
-    expect(buildUploadSoundName("ring-front-door.wav")).toBe(
-      "ring-front-door.wav",
-    );
+  test("caps long filenames to 128 characters while preserving ring- and .wav", () => {
+    const longInput = `${"a".repeat(150)}.wav`;
+    const result = buildUploadSoundName(longInput);
+    expect(result.length).toBeLessThanOrEqual(MAX_RING_SOUND_NAME_LENGTH);
+    expect(result.startsWith("ring-")).toBe(true);
+    expect(result.endsWith(".wav")).toBe(true);
+    expect(result).not.toContain("..");
   });
 
-  test("turns punctuation-only names into a wav filename", () => {
-    expect(buildUploadSoundName("!!!")).toBe("ring-wav.wav");
+  test("strips a trailing dot left after truncation so ..wav cannot form", () => {
+    const dotAtBoundary = `${"a".repeat(118)}.b.wav`;
+    const result = buildUploadSoundName(dotAtBoundary);
+    expect(result.length).toBeLessThanOrEqual(MAX_RING_SOUND_NAME_LENGTH);
+    expect(result).toBe(`ring-${"a".repeat(118)}.wav`);
+    expect(result).not.toContain("..");
   });
 });
 
