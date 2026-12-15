@@ -168,7 +168,7 @@ TEST_SUITE("aplay_audio_player") {
         std::string last_scaled;
         processes.SetHandler([&](const oc::process::Request &request) {
             if (request.command.executable == "amixer") {
-                return oc::process::TimedOut();
+                return oc::process::Exited(1);
             }
             const std::string &played = request.command.arguments.back();
             played_paths.push_back(played);
@@ -348,9 +348,40 @@ TEST_SUITE("aplay_audio_player") {
         CHECK(static_cast<unsigned char>(captured[48]) == 128);
     }
 
+    TEST_CASE("amixer timeout does not permanently disable hardware mixer probing") {
+        const ScopedTempDir tmp;
+        const auto path = tmp.WriteFile("ring.wav", MakePcmWav(16, {0xe8, 0x03}));
+        RecordingLogger logger;
+        oc::process::FakeRunner processes;
+        bool timed_out_phase = true;
+        processes.SetHandler([&](const oc::process::Request &request) {
+            if (request.command.executable == "amixer") {
+                if (timed_out_phase) {
+                    return oc::process::TimedOut();
+                }
+                return oc::process::Exited(0);
+            }
+            return oc::process::Exited(0);
+        });
+        chime::AplayAudioPlayer player(logger, processes, true);
+
+        player.Play(path.string(), 50);
+        REQUIRE(WaitIdle(player));
+        CHECK(processes.Calls().size() == 10);
+
+        timed_out_phase = false;
+        player.Play(path.string(), 50);
+        REQUIRE(WaitIdle(player));
+        REQUIRE(processes.Calls().size() == 12);
+        CHECK(processes.Calls()[10].command.executable == "amixer");
+        CHECK(processes.Calls()[11].command.executable == "aplay");
+        CHECK(processes.Calls()[11].command.arguments.back() == path.string());
+    }
+
     TEST_CASE("oversized and corrupt wav files fall back safely without crashing") {
         const ScopedTempDir tmp;
-        const auto corrupt = tmp.WriteFile("corrupt.wav", "RIFF\x20\0\0\0WAVEfmt \x10\0\0\0short");
+        static constexpr char kCorruptWav[] = "RIFF\x20\0\0\0WAVEfmt \x10\0\0\0short";
+        const auto corrupt = tmp.WriteFile("corrupt.wav", std::string_view(kCorruptWav, sizeof(kCorruptWav) - 1));
         const auto oversized = tmp.WriteFile("huge.wav", "RIFF");
         std::filesystem::resize_file(oversized, 16 * 1024 * 1024 + 1);
 

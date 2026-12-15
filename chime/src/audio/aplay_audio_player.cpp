@@ -41,12 +41,14 @@ constexpr std::array<const char *, 9> kMixerControlCandidates = {
 enum class AmixerAttempt {
     kSucceeded,
     kFailed,
+    kTimedOut,
     kCancelled,
 };
 
 struct ProbeResult {
     bool success = false;
     bool cancelled = false;
+    bool had_timeout = false;
     std::string control_name;
 };
 
@@ -322,24 +324,31 @@ AmixerAttempt RunAmixerSet(oc::process::Runner &runner, const std::string &contr
     if (stop.stop_requested() || result.outcome == oc::process::Outcome::Cancelled) {
         return AmixerAttempt::kCancelled;
     }
+    if (result.outcome == oc::process::Outcome::TimedOut) {
+        return AmixerAttempt::kTimedOut;
+    }
     return oc::process::Succeeded(result) ? AmixerAttempt::kSucceeded : AmixerAttempt::kFailed;
 }
 
 ProbeResult ProbeMixerControls(oc::process::Runner &runner, int effective_volume, std::string_view skip_control,
                                std::stop_token stop) {
+    bool had_timeout = false;
     for (const char *control_name : kMixerControlCandidates) {
         if (!skip_control.empty() && skip_control == control_name) {
             continue;
         }
         const AmixerAttempt attempt = RunAmixerSet(runner, control_name, effective_volume, stop);
         if (attempt == AmixerAttempt::kCancelled) {
-            return {false, true, {}};
+            return {false, true, false, {}};
         }
         if (attempt == AmixerAttempt::kSucceeded) {
-            return {true, false, control_name};
+            return {true, false, false, control_name};
+        }
+        if (attempt == AmixerAttempt::kTimedOut) {
+            had_timeout = true;
         }
     }
-    return {};
+    return {false, false, had_timeout, {}};
 }
 
 oc::process::Result PlayWithAplay(oc::process::Runner &runner, const std::string &path, std::stop_token stop) {
@@ -415,7 +424,7 @@ AplayAudioPlayer::MixerSetResult AplayAudioPlayer::ApplyMixerVolume(int effectiv
         if (probe.success) {
             mixer_state_ = MixerState::kAvailable;
             cached_mixer_control_ = probe.control_name;
-        } else {
+        } else if (!probe.had_timeout) {
             mixer_state_ = MixerState::kUnavailable;
             cached_mixer_control_.clear();
         }
