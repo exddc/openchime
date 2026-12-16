@@ -59,6 +59,14 @@ async function waitFor<T>(
   throw new Error("Timed out waiting for condition");
 }
 
+function saveBarStatus(root: ParentNode): HTMLElement {
+  const status = root.querySelector(".save-bar-status");
+  if (!(status instanceof HTMLElement)) {
+    throw new Error("Expected save bar status");
+  }
+  return status;
+}
+
 function baseCoreConfig(overrides: Record<string, unknown> = {}) {
   return {
     wifi_ssid: "labnet",
@@ -476,6 +484,8 @@ describe("ChimePage", () => {
     );
     const retryBtn = await waitFor(() => buttonByLabel(target, "Retry Apply"));
     expect(retryBtn.disabled).toBe(false);
+    expect(saveBarStatus(target).classList.contains("error")).toBe(true);
+    expect(saveBarStatus(target).textContent?.trim()).toBe("Apply failed");
 
     retryBtn.click();
     flushSync();
@@ -487,6 +497,130 @@ describe("ChimePage", () => {
     );
     expect(saveCalls).toBe(2);
     expect(requireButton(target, "Save & Apply").disabled).toBe(true);
+    expect(saveBarStatus(target).classList.contains("error")).toBe(false);
+    expect(saveBarStatus(target).textContent?.trim()).toBe("All changes saved");
+
+    unmount(app);
+  });
+
+  test("focuses and scrolls to the first invalid field when validation fails", async () => {
+    let saveCalls = 0;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/v1/config/core") && method === "POST") {
+        saveCalls += 1;
+        return jsonResponse(baseCoreConfig());
+      }
+      if (url.includes("/api/v1/config/core")) {
+        return jsonResponse(baseCoreConfig());
+      }
+      if (url.includes("/api/v1/mqtt/topics")) {
+        return jsonResponse({ topics: [] });
+      }
+      if (url.includes("/api/v1/ring/sounds")) {
+        return jsonResponse({ sounds: [], selected_sound: "" });
+      }
+      return jsonResponse({ error: `unexpected ${url}` }, 404);
+    };
+
+    const target = document.createElement("div");
+    document.body.append(target);
+    const app = mount(ChimePage, {
+      target,
+      intro: false,
+      props: {
+        messageText: "",
+        messageIsError: false,
+        setMessage: () => {},
+        onLoadFailed: () => {},
+      },
+    });
+
+    const portInput = await waitFor(() => {
+      const el = target.querySelector("#mqtt_port") as HTMLInputElement;
+      return el && !el.disabled ? el : null;
+    });
+    const volumeInput = target.querySelector(
+      "#volume_ring",
+    ) as HTMLInputElement;
+    const scrolled: string[] = [];
+    for (const input of [portInput, volumeInput]) {
+      input.scrollIntoView = () => {
+        scrolled.push(input.id);
+      };
+    }
+
+    setInputValue(volumeInput, "101");
+    setInputValue(portInput, "99999");
+    requireButton(target, "Save & Apply").click();
+    flushSync();
+
+    await waitFor(() => document.activeElement === portInput);
+    expect(scrolled).toEqual(["mqtt_port"]);
+    expect(volumeInput.getAttribute("aria-invalid")).toBe("true");
+    expect(saveCalls).toBe(0);
+
+    unmount(app);
+  });
+
+  test("shows a save failure in the save bar until discarded", async () => {
+    const messages: Array<{ text: string; isError: boolean }> = [];
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/v1/config/core") && method === "POST") {
+        return jsonResponse(
+          { error: "internal_error", message: "Disk full." },
+          500,
+        );
+      }
+      if (url.includes("/api/v1/config/core")) {
+        return jsonResponse(baseCoreConfig());
+      }
+      if (url.includes("/api/v1/mqtt/topics")) {
+        return jsonResponse({ topics: [] });
+      }
+      if (url.includes("/api/v1/ring/sounds")) {
+        return jsonResponse({ sounds: [], selected_sound: "" });
+      }
+      return jsonResponse({ error: `unexpected ${url}` }, 404);
+    };
+
+    const target = document.createElement("div");
+    document.body.append(target);
+    const app = mount(ChimePage, {
+      target,
+      intro: false,
+      props: {
+        messageText: "",
+        messageIsError: false,
+        setMessage: (text: string, isError = false) => {
+          messages.push({ text, isError });
+        },
+        onLoadFailed: () => {},
+      },
+    });
+
+    const hostInput = await waitFor(() => {
+      const el = target.querySelector("#mqtt_host") as HTMLInputElement;
+      return el && !el.disabled ? el : null;
+    });
+    setInputValue(hostInput, "new-broker.local");
+    requireButton(target, "Save & Apply").click();
+    flushSync();
+
+    await waitFor(() =>
+      messages.some((entry) => entry.isError && entry.text === "Disk full."),
+    );
+    await waitFor(() => !requireButton(target, "Save & Apply").disabled);
+    expect(saveBarStatus(target).classList.contains("error")).toBe(true);
+    expect(saveBarStatus(target).textContent?.trim()).toBe("Save failed");
+
+    requireButton(target, "Discard").click();
+    flushSync();
+    expect(saveBarStatus(target).classList.contains("error")).toBe(false);
+    expect(saveBarStatus(target).textContent?.trim()).toBe("All changes saved");
 
     unmount(app);
   });

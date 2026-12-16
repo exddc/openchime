@@ -476,6 +476,10 @@ button:disabled {
   color: var(--text);
 }
 
+.save-bar-status.error {
+  color: var(--error);
+}
+
 .status-text {
   color: var(--muted);
   font-weight: 400;
@@ -487,6 +491,10 @@ button:disabled {
   border-radius: 50%;
   background: var(--warning-dot);
   flex: 0 0 auto;
+}
+
+.save-bar-status.error .dirty-dot {
+  background: var(--error);
 }
 
 .save-bar-actions {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import MessageBanner from "../../components/MessageBanner.svelte";
   import { CORE_CONFIG_DEFAULTS } from "../../generated/config_schema";
   import {
@@ -80,11 +80,13 @@
   let configHydrated = false;
   let loadFailed = false;
   let applyFailed = false;
+  let saveFailure: "save" | "apply" | null = null;
   let savedSnapshot: ConfigFormState | null = null;
   let fieldErrors: Record<string, string> = {};
 
   let applyAbort: AbortController | undefined;
   let retryDelayAbort: AbortController | undefined;
+  let configForm: HTMLFormElement;
 
   $: currentFormState = {
     wifiSsid,
@@ -111,6 +113,8 @@
     configHydrated && hasUnsavedChanges(currentFormState, savedSnapshot);
 
   $: formDisabled = !configHydrated || isSaving;
+
+  $: showSaveFailure = configHydrated && !isSaving && saveFailure !== null;
 
   function requestInit(): RequestInit {
     return { signal: applyAbort?.signal };
@@ -162,6 +166,7 @@
     volumeRing = savedSnapshot.volumeRing;
     volumeNotifications = savedSnapshot.volumeNotifications;
     fieldErrors = {};
+    saveFailure = null;
     if (messageIsError) {
       setMessage("", false);
     }
@@ -403,16 +408,30 @@
     }
   }
 
+  async function focusFirstInvalidField(): Promise<void> {
+    await tick();
+    const field = configForm.querySelector<HTMLElement>(
+      '[aria-invalid="true"]',
+    );
+    if (!field) {
+      return;
+    }
+    field.scrollIntoView({ block: "center" });
+    field.focus({ preventScroll: true });
+  }
+
   async function saveConfig(): Promise<void> {
     if (isSaveDisabled(isSaving, configHydrated, isDirty, applyFailed)) {
       return;
     }
 
+    saveFailure = null;
     const errors = validateConfigForm(currentFormState, { wifiPasswordSet });
     fieldErrors = errors;
     const errorMessages = Object.values(errors);
     if (errorMessages.length > 0) {
       setMessage(errorMessages[0], true);
+      await focusFirstInvalidField();
       return;
     }
 
@@ -435,6 +454,7 @@
     const trimmedFailurePath = notificationFailureSoundPath.trim();
     const parsedVolumeRing = Number(volumeRing);
     const parsedVolumeNotifications = Number(volumeNotifications);
+    let phase: "save" | "apply" = "save";
 
     try {
       const data = await saveCoreConfig(
@@ -492,6 +512,7 @@
       }
 
       applyFailed = true;
+      phase = "apply";
       await waitForApplyCompletion(apply.job_id, {
         signal: applyAbort?.signal,
       });
@@ -501,6 +522,7 @@
       if (error instanceof Error && error.name === "AbortError") {
         return;
       }
+      saveFailure = phase;
       throw error;
     } finally {
       isSaving = false;
@@ -550,6 +572,7 @@
 {/if}
 
 <form
+  bind:this={configForm}
   class="config-form"
   novalidate
   on:submit|preventDefault={() => {
@@ -607,7 +630,7 @@
   />
 
   <div class="save-bar" class:dirty={isDirty}>
-    <div class="save-bar-status">
+    <div class="save-bar-status" class:error={showSaveFailure}>
       {#if isSaving}
         <span class="spinner" aria-hidden="true"></span>
         <span>Saving and applying changes…</span>
@@ -615,6 +638,9 @@
         <span class="status-text">
           {loadFailed ? "Configuration unavailable" : "Loading configuration…"}
         </span>
+      {:else if showSaveFailure}
+        <span class="dirty-dot" aria-hidden="true"></span>
+        <span>{saveFailure === "apply" ? "Apply failed" : "Save failed"}</span>
       {:else if isDirty}
         <span class="dirty-dot" aria-hidden="true"></span>
         <span>Unsaved changes</span>
