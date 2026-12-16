@@ -191,8 +191,8 @@ int main(int argc, char *argv[]) {
     const bool mdns_enabled = EnvBoolOrDefault("CHIME_WEBD_MDNS_ENABLED", true);
 
     chime::webd::ConfigStore config_store(logger, chime_config_path, wpa_supplicant_path);
-    oc::wifi::WifiScanner wifi_scanner(logger, wifi_interface);
     oc::process::PosixRunner process_runner;
+    oc::wifi::WifiScanner wifi_scanner(logger, wifi_interface, &process_runner);
     oc::process::Command network_restart;
     oc::process::Command chime_restart;
     std::string command_error;
