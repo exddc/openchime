@@ -2,7 +2,7 @@
 
 On-device operations for a flashed Open Chime image. Build and flash steps stay in [buildroot/README.md](../buildroot/README.md). Product behavior and config keys stay in [chime/README.md](../chime/README.md).
 
-SSH as `root` unless noted. Serial console is `ttyS0` at `115200`.
+SSH as `root` unless noted. Serial console is `ttyAMA0` at `115200` (Chime; Ring uses `ttyS0`).
 
 This runbook describes the Chime image. The Ring image shares OTA, networking, time sync, and `chime-webd`, but keeps a read-only root and different paths; see [Ring image](../buildroot/README.md#ring-image).
 
@@ -103,7 +103,7 @@ openssl s_client -connect <device-ip>:8443 </dev/null 2>/dev/null | openssl x509
 
 Open `https://<device-ip>:8443` (self-signed certificate). A new device shows pairing until an admin password is set. After pairing, sign in with that password. Apply from the UI restarts networking (`/etc/init.d/S40network restart`) and the ring service (`/etc/init.d/S99chime restart`).
 
-The pairing code is written to the serial console (`ttyS0`) while the device is unpaired. It is also stored at `/data/var/lib/chime/auth/pairing.code` (mode `0600`) for operators with serial or SSH access. After pairing that file is removed.
+The pairing code is written to the serial console (`ttyAMA0`, via `/dev/console`) while the device is unpaired. It is also stored at `/data/var/lib/chime/auth/pairing.code` (mode `0600`) for operators with serial or SSH access. After pairing that file is removed.
 
 ## Administration authentication
 
@@ -188,7 +188,7 @@ Boot-time behavior:
 
 ## Recovery
 
-1. **Serial**: GPIO14 TX → adapter RX, GPIO15 RX → adapter TX, GND → GND. `enable_uart=1` in boot `config.txt`. Getty is on `ttyS0` in `/etc/inittab`.
+1. **Serial**: GPIO14 TX → adapter RX, GPIO15 RX → adapter TX, GND → GND. `enable_uart=1` and `dtoverlay=disable-bt` in boot `config.txt`. Getty is on `ttyAMA0` in `/etc/inittab`.
 2. **WiFi**: `lsmod | grep brcm`, `ip link show wlan0`, `wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf`, `udhcpc -i wlan0`. See [buildroot/README.md](../buildroot/README.md) for module/firmware notes.
 3. **SSH**: `ssh root@<device-ip>` (key-only). Discover a Pi Zero W: `arp -a | grep b8:27:eb`.
 4. **Stuck pending OTA**: inspect `/data/ota/pending.env`; roll back with `/usr/local/sbin/ota-rollback` or `./scripts/deploy.sh firmware-rollback <device-ip>`.
