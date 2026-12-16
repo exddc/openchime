@@ -39,7 +39,7 @@ Init scripts (BusyBox):
 | Setup daemon | `/etc/init.d/S45webd` | `chime-webd` | `/var/log/chime-web.log` |
 | SSH | `/etc/init.d/S50dropbear` | `dropbear` | — |
 | Ring daemon | `/etc/init.d/S99chime` | `chime` | `/var/log/chime.log` |
-| OTA confirm | `/etc/init.d/S99otaconfirm` | — | — |
+| OTA confirm | `/etc/init.d/S99otaconfirm` | — | `/var/log/chime.log` |
 
 ```sh
 /etc/init.d/S99chime status
@@ -182,9 +182,9 @@ cat /data/ota/pending.env
 Boot-time behavior:
 
 - `S42otaguard` decrements `ATTEMPTS_LEFT` on a pending slot. When attempts are exhausted it runs `ota-rollback` to `PREVIOUS_SLOT` and reboots.
-- `S99otaconfirm` runs `ota-confirm` when `S99chime` and `S45webd` supervisors are running. MQTT does **not** have to be configured for that health check.
+- `S99otaconfirm` checks health in the background, so boot does not wait for it. Every 2 s it reads `status` from `S99chime` and `S45webd` (Ring: `S45webd` only). Each service must report both its supervisor and its process as running on every poll for 30 s in a row. One unhealthy poll restarts the 30 s window. When the window completes, it runs `ota-confirm`. If the services do not stay healthy for 30 s within 120 s, it does not reboot. The update stays pending, and `S42otaguard` counts the next boot against `ATTEMPTS_LEFT`. Each outcome is logged to `/var/log/chime.log` with an `[ota-confirm]` tag. MQTT does **not** have to be configured for this health check. To run the same check in the foreground, use `/etc/init.d/S99otaconfirm confirm`.
 
-`--wait-online` on `deploy.sh firmware` waits for SSH, runs `ota-confirm`, then prints `ota-status`.
+`--wait-online` on `deploy.sh firmware` waits for SSH. It then waits up to `DEPLOY_CONFIRM_TIMEOUT_SECONDS` (default 180 s) for `S99otaconfirm` to clear `/data/ota/pending.env`, and prints `ota-status`. It exits non-zero if the device rolled back or the wait timed out. In that case, read `ota-status` and the service logs (`/var/log/chime.log`, `/var/log/chime-web.log`). If the services are healthy, run `/usr/local/sbin/ota-confirm` on the device to confirm the update by hand.
 
 ## Recovery
 
