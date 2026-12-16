@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 
@@ -37,10 +38,28 @@ class AplayAudioPlayer final : public AudioPlayer {
     bool IsPlaying() const override;
 
   private:
+    enum class MixerState {
+        kUnknown,
+        kAvailable,
+        kUnavailable,
+    };
+
+    struct MixerSetResult {
+        bool success = false;
+        bool cancelled = false;
+        bool newly_unavailable = false;
+        std::string control_name;
+    };
+
+    MixerSetResult ApplyMixerVolume(int effective_volume, std::stop_token stop);
+
     oc::logging::Logger &logger_;
     oc::process::Runner &runner_;
     bool execute_commands_;
     std::atomic<bool> playing_{false};
+    std::mutex mixer_cache_mutex_;
+    MixerState mixer_state_{MixerState::kUnknown};
+    std::string cached_mixer_control_;
     std::mutex playback_thread_mutex_;
     std::jthread playback_thread_;
 };
