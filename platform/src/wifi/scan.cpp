@@ -1,37 +1,29 @@
 #include "oc/wifi/scan.h"
 
-#include "scan_command.h"
-
 #include <algorithm>
-#include <array>
-#include <cctype>
-#include <cerrno>
 #include <chrono>
-#include <csignal>
 #include <cstddef>
 #include <cstdlib>
-#include <cstring>
 #include <map>
+#if defined(__APPLE__)
 #include <regex>
+#endif
 #include <sstream>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include "oc/config/kv_config.h"
 #include "oc/logging/logger.h"
+#include "oc/process/runner.h"
 #include "oc/util/strings.h"
 
 namespace oc::wifi {
 namespace {
 
-constexpr int kScanTimeoutMs = 8000;
-constexpr std::size_t kMaxCommandOutputBytes = 262144;
 #if defined(__APPLE__)
 constexpr const char *kAirportPath =
     "/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport";
@@ -39,150 +31,20 @@ constexpr const char *kAirportPath =
 
 std::string SecurityFromFlags(const std::string &flags);
 
-} // namespace
-
-namespace detail {
-
-CommandResult RunCommand(const std::vector<std::string> &args, int timeout_ms, std::size_t max_output_bytes) {
-    CommandResult result;
-    if (args.empty()) {
-        result.error = "empty command";
-        return result;
+std::string ResolveExecutable(const std::string &executable) {
+    if (executable.find('/') != std::string::npos) {
+        return executable;
     }
 
-    int pipe_fds[2] = {-1, -1};
-    if (pipe(pipe_fds) != 0) {
-        result.error = "pipe failed: " + std::string(std::strerror(errno));
-        return result;
-    }
-
-    const pid_t pid = fork();
-    if (pid < 0) {
-        result.error = "fork failed: " + std::string(std::strerror(errno));
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
-        return result;
-    }
-
-    if (pid == 0) {
-        setpgid(0, 0);
-
-        close(pipe_fds[0]);
-        dup2(pipe_fds[1], STDOUT_FILENO);
-        dup2(pipe_fds[1], STDERR_FILENO);
-        close(pipe_fds[1]);
-
-        auto exec_with = [&](const std::string &executable) {
-            std::vector<std::string> exec_args = args;
-            exec_args[0] = executable;
-            std::vector<char *> argv;
-            argv.reserve(exec_args.size() + 1);
-            for (auto &arg : exec_args) {
-                argv.push_back(arg.data());
-            }
-            argv.push_back(nullptr);
-            execv(executable.c_str(), argv.data());
-        };
-
-        if (args[0].find('/') != std::string::npos) {
-            exec_with(args[0]);
-        } else {
-            constexpr const char *kLookupDirs[] = {"/usr/sbin", "/sbin", "/usr/bin", "/bin"};
-            for (const char *directory : kLookupDirs) {
-                const std::string candidate = std::string(directory) + "/" + args[0];
-                if (access(candidate.c_str(), X_OK) == 0) {
-                    exec_with(candidate);
-                }
-            }
-
-            std::vector<std::string> exec_args = args;
-            std::vector<char *> argv;
-            argv.reserve(exec_args.size() + 1);
-            for (auto &arg : exec_args) {
-                argv.push_back(arg.data());
-            }
-            argv.push_back(nullptr);
-            execvp(argv[0], argv.data());
-        }
-
-        _exit(127);
-    }
-
-    close(pipe_fds[1]);
-
-    const int flags = fcntl(pipe_fds[0], F_GETFL, 0);
-    if (flags >= 0) {
-        fcntl(pipe_fds[0], F_SETFL, flags | O_NONBLOCK);
-    }
-
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    constexpr int kPollStepMs = 100;
-
-    while (true) {
-        struct pollfd pfd {
-            pipe_fds[0], POLLIN, 0
-        };
-
-        const int poll_rc = poll(&pfd, 1, kPollStepMs);
-        if (poll_rc > 0 && (pfd.revents & POLLIN)) {
-            std::array<char, 4096> buffer{};
-            const ssize_t bytes = read(pipe_fds[0], buffer.data(), buffer.size());
-            if (bytes > 0) {
-                const std::size_t remaining =
-                    max_output_bytes > result.output.size() ? (max_output_bytes - result.output.size()) : 0;
-                const std::size_t to_copy = std::min<std::size_t>(remaining, static_cast<std::size_t>(bytes));
-                if (to_copy > 0) {
-                    result.output.append(buffer.data(), to_copy);
-                }
-            }
-        }
-
-        int status = 0;
-        const pid_t wait_rc = waitpid(pid, &status, WNOHANG);
-        if (wait_rc == pid) {
-            if (WIFEXITED(status)) {
-                result.exit_code = WEXITSTATUS(status);
-                result.success = (result.exit_code == 0);
-            } else if (WIFSIGNALED(status)) {
-                result.exit_code = 128 + WTERMSIG(status);
-                result.success = false;
-            }
-
-            while (true) {
-                std::array<char, 4096> buffer{};
-                const ssize_t bytes = read(pipe_fds[0], buffer.data(), buffer.size());
-                if (bytes <= 0) {
-                    break;
-                }
-                const std::size_t remaining =
-                    max_output_bytes > result.output.size() ? (max_output_bytes - result.output.size()) : 0;
-                const std::size_t to_copy = std::min<std::size_t>(remaining, static_cast<std::size_t>(bytes));
-                if (to_copy > 0) {
-                    result.output.append(buffer.data(), to_copy);
-                }
-            }
-
-            close(pipe_fds[0]);
-            return result;
-        }
-
-        if (std::chrono::steady_clock::now() >= deadline) {
-            result.timed_out = true;
-            result.error = "command timed out";
-            kill(-pid, SIGKILL);
-            waitpid(pid, nullptr, 0);
-            close(pipe_fds[0]);
-            return result;
+    constexpr const char *kLookupDirs[] = {"/usr/sbin", "/sbin", "/usr/bin", "/bin"};
+    for (const char *directory : kLookupDirs) {
+        const std::string candidate = std::string(directory) + "/" + executable;
+        if (access(candidate.c_str(), X_OK) == 0) {
+            return candidate;
         }
     }
+    return executable;
 }
-
-} // namespace detail
-
-namespace {
-
-using detail::CommandResult;
-using detail::RunCommand;
 
 std::vector<std::string> SplitLines(const std::string &input) {
     std::vector<std::string> lines;
@@ -225,14 +87,36 @@ std::string OneLineOutput(std::string output, std::size_t max_chars) {
     return output.substr(0, max_chars) + "...";
 }
 
-std::string DescribeCommandFailure(const std::string &command, const CommandResult &command_result) {
-    std::string details = command + " failed";
-    if (command_result.timed_out) {
-        details += " (timed out)";
-    } else if (command_result.exit_code >= 0) {
-        details += " (exit=" + std::to_string(command_result.exit_code) + ")";
+std::string CombinedOutput(const oc::process::Result &result) {
+    if (result.stdout_data.empty()) {
+        return result.stderr_data;
     }
-    const std::string output = OneLineOutput(command_result.output, 180);
+    if (result.stderr_data.empty()) {
+        return result.stdout_data;
+    }
+    return result.stdout_data + " " + result.stderr_data;
+}
+
+std::string DescribeCommandFailure(const std::string &command, const oc::process::Result &command_result) {
+    std::string details = command + " failed";
+    switch (command_result.outcome) {
+    case oc::process::Outcome::TimedOut:
+        details += " (timed out)";
+        break;
+    case oc::process::Outcome::Cancelled:
+        details += " (cancelled)";
+        break;
+    case oc::process::Outcome::Exited:
+        details += " (exit=" + std::to_string(command_result.exit_code) + ")";
+        break;
+    case oc::process::Outcome::Signaled:
+        details += " (signal=" + std::to_string(command_result.terminating_signal) + ")";
+        break;
+    case oc::process::Outcome::SpawnFailed:
+        break;
+    }
+
+    const std::string output = OneLineOutput(CombinedOutput(command_result), 180);
     if (!output.empty()) {
         details += ": " + output;
     } else if (!command_result.error.empty()) {
@@ -332,20 +216,42 @@ std::string JoinFieldsFrom(const std::vector<std::string> &fields, std::size_t s
     }
     return output;
 }
+#endif
 
-WifiScanResult ScanWithAirport() {
+} // namespace
+
+WifiScanner::WifiScanner(oc::logging::Logger &logger, std::string interface_name, oc::process::Runner *runner,
+                         WifiScannerOptions options)
+    : logger_(logger), interface_name_(std::move(interface_name)), runner_(runner), options_(options) {}
+
+oc::process::Result WifiScanner::RunCommand(const std::string &executable, std::vector<std::string> arguments,
+                                            std::chrono::milliseconds timeout) const {
+    oc::process::Request request;
+    request.command.executable = ResolveExecutable(executable);
+    request.command.arguments = std::move(arguments);
+    request.timeout = timeout;
+    request.graceful_shutdown = std::chrono::milliseconds(0);
+    request.capture_stdout = true;
+    request.capture_stderr = true;
+    request.max_output_bytes = options_.max_output_bytes;
+    oc::process::Runner &active_runner = runner_ != nullptr ? *runner_ : default_runner_;
+    return active_runner.Run(request);
+}
+
+#if defined(__APPLE__)
+WifiScanResult WifiScanner::ScanWithAirport() const {
     WifiScanResult result;
 
-    const CommandResult scan_output = RunCommand({kAirportPath, "-s"}, kScanTimeoutMs, kMaxCommandOutputBytes);
-    if (!scan_output.success) {
-        result.error = "airport scan command failed";
+    const oc::process::Result scan_output = RunCommand(kAirportPath, {"-s"}, options_.command_timeout);
+    if (!oc::process::Succeeded(scan_output)) {
+        result.error = DescribeCommandFailure("airport scan", scan_output);
         return result;
     }
 
     static const std::regex bssid_regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}");
 
     std::vector<WifiNetwork> networks;
-    for (const auto &raw_line : SplitLines(scan_output.output)) {
+    for (const auto &raw_line : SplitLines(scan_output.stdout_data)) {
         const std::string line = oc::config::trim(raw_line);
         if (line.empty() || line.rfind("SSID", 0) == 0) {
             continue;
@@ -394,11 +300,6 @@ WifiScanResult ScanWithAirport() {
 }
 #endif
 
-} // namespace
-
-WifiScanner::WifiScanner(oc::logging::Logger &logger, std::string interface_name)
-    : logger_(logger), interface_name_(std::move(interface_name)) {}
-
 WifiScanResult WifiScanner::Scan() const {
 #if defined(__APPLE__)
     WifiScanResult airport_result = ScanWithAirport();
@@ -429,30 +330,57 @@ WifiScanResult WifiScanner::Scan() const {
 WifiScanResult WifiScanner::ScanWithWpaCli() const {
     WifiScanResult result;
 
-    const CommandResult trigger =
-        RunCommand({"wpa_cli", "-i", interface_name_, "scan"}, kScanTimeoutMs, kMaxCommandOutputBytes);
-    const bool trigger_busy = !trigger.success && ContainsBusySignal(trigger.output);
-    if (!trigger.success && !trigger_busy) {
+    const oc::process::Result trigger =
+        RunCommand("wpa_cli", {"-i", interface_name_, "scan"}, options_.command_timeout);
+    const bool trigger_ok = oc::process::Succeeded(trigger);
+    const bool trigger_busy =
+        !trigger_ok && (ContainsBusySignal(trigger.stdout_data) || ContainsBusySignal(trigger.stderr_data));
+    if (!trigger_ok && !trigger_busy) {
         result.error = DescribeCommandFailure("wpa_cli scan", trigger);
         return result;
     }
 
     constexpr int kScanResultsAttempts = 6;
-    constexpr useconds_t kScanResultsPollDelayUs = 750 * 1000;
+    const auto poll_deadline = std::chrono::steady_clock::now() + options_.command_timeout;
     std::vector<WifiNetwork> networks;
     std::string last_scan_results_error;
 
-    for (int attempt = 0; attempt < kScanResultsAttempts; ++attempt) {
-        usleep(kScanResultsPollDelayUs);
+    auto remaining_ms = [&]() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= poll_deadline) {
+            return std::chrono::milliseconds{0};
+        }
+        return std::chrono::duration_cast<std::chrono::milliseconds>(poll_deadline - now);
+    };
 
-        const CommandResult scan_results =
-            RunCommand({"wpa_cli", "-i", interface_name_, "scan_results"}, kScanTimeoutMs, kMaxCommandOutputBytes);
-        if (!scan_results.success) {
+    for (int attempt = 0; attempt < kScanResultsAttempts; ++attempt) {
+        auto remaining = remaining_ms();
+        if (options_.poll_delay.count() > 0) {
+            if (remaining > options_.poll_delay) {
+                std::this_thread::sleep_for(options_.poll_delay);
+                remaining = remaining_ms();
+            } else {
+                remaining = std::chrono::milliseconds{0};
+            }
+        }
+        if (remaining.count() <= 0) {
+            if (last_scan_results_error.empty()) {
+                last_scan_results_error = "wpa_cli scan_results failed (timed out)";
+            }
+            break;
+        }
+
+        const oc::process::Result scan_results =
+            RunCommand("wpa_cli", {"-i", interface_name_, "scan_results"}, remaining);
+        if (!oc::process::Succeeded(scan_results)) {
             last_scan_results_error = DescribeCommandFailure("wpa_cli scan_results", scan_results);
+            if (scan_results.outcome == oc::process::Outcome::TimedOut) {
+                break;
+            }
             continue;
         }
 
-        networks = ParseWpaCliScanResults(scan_results.output);
+        networks = ParseWpaCliScanResults(scan_results.stdout_data);
         if (!networks.empty()) {
             break;
         }
@@ -476,9 +404,8 @@ WifiScanResult WifiScanner::ScanWithWpaCli() const {
 
 WifiScanResult WifiScanner::ScanWithIw() const {
     WifiScanResult result;
-    const CommandResult iw_output =
-        RunCommand({"iw", "dev", interface_name_, "scan"}, kScanTimeoutMs, kMaxCommandOutputBytes);
-    if (!iw_output.success) {
+    const oc::process::Result iw_output = RunCommand("iw", {"dev", interface_name_, "scan"}, options_.command_timeout);
+    if (!oc::process::Succeeded(iw_output)) {
         result.error = DescribeCommandFailure("iw scan", iw_output);
         return result;
     }
@@ -498,7 +425,7 @@ WifiScanResult WifiScanner::ScanWithIw() const {
         in_block = false;
     };
 
-    for (const auto &line : SplitLines(iw_output.output)) {
+    for (const auto &line : SplitLines(iw_output.stdout_data)) {
         const std::string trimmed = oc::config::trim(line);
         if (trimmed.rfind("BSS ", 0) == 0) {
             push_current();
