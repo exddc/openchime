@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -464,7 +465,8 @@ TEST_SUITE("tls_server") {
         CHECK(slow_resp_1.empty());
         CHECK(slow_resp_2.empty());
 
-        auto raw_tcp_trickle_client = [port = server.port()]() {
+        std::atomic<bool> stop_trickle{false};
+        auto raw_tcp_trickle_client = [port = server.port(), &stop_trickle]() {
             int fd = socket(AF_INET, SOCK_STREAM, 0);
             if (fd < 0) {
                 return false;
@@ -477,9 +479,10 @@ TEST_SUITE("tls_server") {
                 close(fd);
                 return false;
             }
-            const std::array<uint8_t, 16> partial_record = {0x16, 0x03, 0x01, 0x00, 0x40, 0x01, 0x00, 0x00,
-                                                            0x3c, 0x03, 0x03, 0x00, 0x01, 0x02, 0x03, 0x04};
-            for (const uint8_t byte : partial_record) {
+            const std::array<uint8_t, 6> record_start = {0x16, 0x03, 0x01, 0x40, 0x00, 0x01};
+            const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            for (std::size_t sent = 0; !stop_trickle.load() && std::chrono::steady_clock::now() < give_up; ++sent) {
+                const uint8_t byte = sent < record_start.size() ? record_start[sent] : 0x00;
                 if (send(fd, &byte, 1, 0) <= 0) {
                     break;
                 }
@@ -496,6 +499,7 @@ TEST_SUITE("tls_server") {
         const std::string ok_after_raw =
             TlsExchange("127.0.0.1", server.port(), "GET /api/v1/ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         const auto raw_elapsed = std::chrono::steady_clock::now() - raw_started;
+        stop_trickle.store(true);
         r1.join();
         r2.join();
 
