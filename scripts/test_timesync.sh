@@ -99,12 +99,10 @@ NTP_RESULT=0
 BUSYBOX_RESULT=1
 check_sync 0 'ntpd -n -q -p clock.example.test'
 
-# Verify BOTH full ntpd and busybox ntpd are wrapped with timeout
 NTP_KIND=full
 FORCE_TIMEOUT=1
 check_sync 1 'timeout ntpd' 'timeout busybox'
 
-# Verify wget uses both timeout -s KILL and -T <timeout>
 FORCE_TIMEOUT=0
 WGET_RESULT=0
 : > "$CALLS_FILE"
@@ -119,12 +117,10 @@ HTTP_DATE="$(extract_http_date "http://example.test/" || true)"
 [ -z "$HTTP_DATE" ] || fail "expected empty HTTP date on wget timeout, got '$HTTP_DATE'"
 [ "$(cat "$CALLS_FILE")" = "timeout wget" ] || fail "wget was not wrapped with timeout: $(cat "$CALLS_FILE")"
 
-# Verify S41timesync start is non-blocking offline AND closes stdout/stderr promptly
 MOCK_BIN="$TMP_DIR/mock_bin"
 mkdir -p "$MOCK_BIN"
 cat > "$MOCK_BIN/timeout" <<'EOF'
 #!/bin/sh
-# Simulate slow/offline hang while still respecting command args
 shift 3
 exec "$@"
 EOF
@@ -191,7 +187,6 @@ TS_PID="$(cat "$OFFLINE_PIDFILE")"
 BG_PIDS+=("$TS_PID")
 kill "$TS_PID" 2>/dev/null || true
 
-# Verify synchronous --once mode works for direct sync testing
 cat > "$MOCK_BIN/ntpd" <<'EOF'
 #!/bin/sh
 [ "${1:-}" = "--version" ] && exit 1

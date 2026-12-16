@@ -73,7 +73,6 @@ rm -f "$pending"
 EOF
     chmod +x "$mock_confirm"
 
-    # Case 1: Chime crash-looping (supervisor running, process not running) -> must reject
     : > "$pending"
     rm -f "$confirm_called"
     cat > "$mock_chime" <<'EOF'
@@ -96,7 +95,6 @@ EOF
     [ ! -f "$confirm_called" ] || fail "ota-confirm was called while chime process was not running"
     [ -f "$pending" ] || fail "pending.env removed despite unhealthy chime"
 
-    # Case 2: Ring webd crash-looping -> must reject
     cat > "$mock_webd" <<'EOF'
 #!/bin/sh
 echo "chime-webd supervisor is running (PID 102)"
@@ -108,7 +106,6 @@ EOF
     assert_contains "$out" "WARN (webd not healthy)" "ring webd crash-loop rejected"
     [ ! -f "$confirm_called" ] || fail "ota-confirm was called on Ring while webd process was not running"
 
-    # Case 3: Service healthy on first check, crashes before stability re-check -> must reject
     local webd_count="$work/webd_count"
     printf '0\n' > "$webd_count"
     cat > "$mock_webd" <<EOF
@@ -131,7 +128,6 @@ EOF
     assert_contains "$out" "WARN (webd not healthy)" "stability window catches post-start crash"
     [ ! -f "$confirm_called" ] || fail "ota-confirm was called when service crashed during stability window"
 
-    # Case 4: Both supervisor and process running -> confirms on both Chime and Ring
     cat > "$mock_chime" <<'EOF'
 #!/bin/sh
 echo "chime supervisor is running (PID 101)"
@@ -223,25 +219,21 @@ EOF
     }
 
     local out
-    # Boot 1: 3 -> 2
     out="$(run_guard)"
     assert_contains "$out" "OK (attempts_left=2)" "boot 1 countdown"
     assert_eq "$(read_kv "$pending" ATTEMPTS_LEFT)" "2" "boot 1 ATTEMPTS_LEFT"
     [ ! -f "$reboot_log" ] || fail "boot 1 triggered unexpected reboot"
 
-    # Boot 2: 2 -> 1
     out="$(run_guard)"
     assert_contains "$out" "OK (attempts_left=1)" "boot 2 countdown"
     assert_eq "$(read_kv "$pending" ATTEMPTS_LEFT)" "1" "boot 2 ATTEMPTS_LEFT"
     [ ! -f "$reboot_log" ] || fail "boot 2 triggered unexpected reboot"
 
-    # Boot 3: 1 -> 0 (still gets its 3rd real boot attempt!)
     out="$(run_guard)"
     assert_contains "$out" "OK (attempts_left=0)" "boot 3 countdown"
     assert_eq "$(read_kv "$pending" ATTEMPTS_LEFT)" "0" "boot 3 ATTEMPTS_LEFT"
-    [ ! -f "$reboot_log" ] || fail "boot 3 triggered premature rollback (off-by-one bug)"
+    [ ! -f "$reboot_log" ] || fail "boot 3 triggered unexpected reboot"
 
-    # Boot 4: 0 -> auto-rollback!
     out="$(run_guard)"
     assert_contains "$out" "ROLLBACK (attempts exhausted)" "boot 4 auto-rollback"
     [ -f "$reboot_log" ] || fail "boot 4 did not invoke reboot"
@@ -252,13 +244,11 @@ EOF
     assert_eq "$(read_kv "$status" LAST_ERROR)" "attempts_exhausted_slot_B" "LAST_ERROR recorded"
     assert_eq "$(read_kv "$status" LAST_GOOD_SLOT)" "A" "LAST_GOOD_SLOT set to A"
 
-    # Verify sync ran AFTER pending.env deletion and LAST_RESULT=rollback_auto write
     [ -f "$sync_log" ] || fail "sync was not called during rollback"
     if ! grep -Fq "sync pending=no last_result=rollback_auto" "$sync_log"; then
         fail "sync did not run after pending.env removal and status write: $(cat "$sync_log")"
     fi
 
-    # Also test direct ota-rollback --no-reboot defaults to rollback_requested and syncs after writes
     : > "$pending"
     rm -f "$sync_log"
     PATH="$mock_bin:$PATH" \
@@ -297,7 +287,6 @@ test_ota_install_guards() {
     local dev_b="$dev_dir/mmcblk0p3"
     local img="$work/rootfs.ext4"
 
-    # Provide sha256sum wrapper on systems that only have shasum
     if ! command -v sha256sum >/dev/null 2>&1; then
         cat > "$mock_bin/sha256sum" <<'EOF'
 #!/bin/sh
@@ -308,7 +297,6 @@ EOF
 
     printf 'UNCHANGED_A' > "$dev_a"
     printf 'UNCHANGED_B' > "$dev_b"
-    # Create a 4096-byte test image
     dd if=/dev/zero of="$img" bs=1024 count=4 2>/dev/null
     local img_sha
     img_sha="$(sha256_of_file "$img")"
@@ -331,7 +319,6 @@ EOF
             /bin/sh "$OTA_INSTALL" "$@"
     }
 
-    # Case 1: Unknown/empty current_slot -> must fail fast without writing slot A or B
     echo "console=serial0,115200 root=/dev/unknown0 rootwait" > "$proc_cmdline"
     printf '/dev/mmcblk0p1 %s vfat rw 0 0\n/dev/unknown0 / ext4 rw 0 0\n' "$boot_dir" > "$mounts"
 
@@ -343,7 +330,6 @@ EOF
     assert_eq "$(cat "$dev_a")" "UNCHANGED_A" "slot A untouched on unknown current_slot"
     assert_eq "$(cat "$dev_b")" "UNCHANGED_B" "slot B untouched on unknown current_slot"
 
-    # Case 2: Target device is currently mounted -> must fail fast
     echo "console=serial0,115200 root=$dev_a rootwait" > "$proc_cmdline"
     printf '/dev/mmcblk0p1 %s vfat rw 0 0\n%s / ext4 rw 0 0\n%s /mnt/other ext4 rw 0 0\n' \
         "$boot_dir" "$dev_a" "$dev_b" > "$mounts"
@@ -355,10 +341,8 @@ EOF
     assert_eq "$(read_kv "$status" LAST_ERROR)" "target_device_mounted" "mounted target LAST_ERROR"
     assert_eq "$(cat "$dev_b")" "UNCHANGED_B" "mounted slot B untouched"
 
-    # Case 3: Image larger than target partition size (file mode) -> must fail fast
     printf '/dev/mmcblk0p1 %s vfat rw 0 0\n%s / ext4 rw 0 0\n' "$boot_dir" "$dev_a" > "$mounts"
     mkdir -p "$sys_block/mmcblk0p3"
-    # 4 sectors * 512 = 2048 bytes < 4096-byte image
     echo "4" > "$sys_block/mmcblk0p3/size"
 
     rc=0
@@ -368,7 +352,6 @@ EOF
     assert_eq "$(read_kv "$status" LAST_ERROR)" "image_too_large" "oversized image LAST_ERROR"
     assert_eq "$(cat "$dev_b")" "UNCHANGED_B" "slot B untouched when image too large"
 
-    # Case 4: Streaming mode (--image - --size-bytes) larger than target partition -> must fail fast
     rc=0
     out="$(run_install --image - --size-bytes 4096 --sha256 "$img_sha" --version 0.3.7 --no-reboot < "$img" 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] || fail "ota-install streaming succeeded when --size-bytes exceeded partition size"
@@ -427,7 +410,6 @@ esac
 EOF
     chmod +x "$mock_bin/ssh" "$mock_bin/scp"
 
-    # Case 1: Ring read-only rootfs firmware deploy must NOT call scp
     rm -f "$ssh_log" "$scp_log"
     local out
     out="$(PATH="$mock_bin:$PATH" MOCK_ROOTFS_STATE=ro_installed \
@@ -436,14 +418,12 @@ EOF
     [ ! -f "$scp_log" ] || fail "deploy.sh called scp on a read-only Ring rootfs: $(cat "$scp_log")"
     assert_contains "$(cat "$ssh_log")" "/usr/local/sbin/ota-install" "ota-install invoked over ssh"
 
-    # Case 2: Read-write rootfs firmware deploy DOES sync OTA scripts via scp
     rm -f "$ssh_log" "$scp_log"
     PATH="$mock_bin:$PATH" MOCK_ROOTFS_STATE=rw \
         bash "$DEPLOY_SCRIPT" firmware chime.local --image "$img" --version 0.3.7 --no-reboot >/dev/null
     [ -f "$scp_log" ] || fail "deploy.sh did not scp OTA scripts on rw rootfs"
     assert_contains "$(cat "$scp_log")" "ota-install" "rw rootfs synced ota-install"
 
-    # Case 3: --wait-online does NOT blindly call ota-confirm and fails if pending never clears
     rm -f "$ssh_log" "$scp_log"
     local rc=0
     out="$(PATH="$mock_bin:$PATH" MOCK_ROOTFS_STATE=ro_installed MOCK_CONFIRM_STATE=pending \
@@ -455,14 +435,12 @@ EOF
         fail "deploy.sh --wait-online blindly called ota-confirm"
     fi
 
-    # Case 4: --wait-online succeeds when S99otaconfirm confirms
     rm -f "$ssh_log" "$scp_log"
     out="$(PATH="$mock_bin:$PATH" MOCK_ROOTFS_STATE=ro_installed MOCK_CONFIRM_STATE=cleared:confirmed \
         DEPLOY_REBOOT_WAIT_SECONDS=0 DEPLOY_CONFIRM_TIMEOUT_SECONDS=2 DEPLOY_POLL_INTERVAL_SECONDS=1 \
         bash "$DEPLOY_SCRIPT" firmware ring.local --image "$img" --version 0.3.7 --wait-online 2>&1)"
     assert_contains "$out" "Device is back online" "confirmed --wait-online succeeds"
 
-    # Case 5: deploy.sh chime health check rejects crash-looping service and rolls back
     local fake_bin="$work/chime-bin"
     printf '#!/bin/sh\n' > "$fake_bin"
     rm -f "$ssh_log" "$scp_log"
@@ -473,7 +451,6 @@ EOF
     [ "$rc" -ne 0 ] || fail "deploy.sh chime accepted crash-looping binary"
     assert_contains "$out" "rolling back binary" "deploy.sh chime rolled back unhealthy binary"
 
-    # Case 6: rsync in deploy.sh excludes /output/
     if ! grep -Fq -- "rsync -a --delete --exclude /output/ /home/builder/openchime/buildroot/ /home/builder/br2-external/" "$DEPLOY_SCRIPT"; then
         fail "deploy.sh rsync command is missing --exclude /output/"
     fi

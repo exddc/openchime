@@ -23,7 +23,6 @@ cleanup() {
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
     done
-    # Also clean any recorded child or supervisor PIDs in temp files
     local pidfile
     for pidfile in "$TMP_ROOT"/*.pid "$TMP_ROOT"/*/*.pid; do
         [ -f "$pidfile" ] || continue
@@ -39,7 +38,6 @@ fail() {
     exit 1
 }
 
-# Run a command piped to cat and verify it closes stdout/stderr within deadline seconds.
 run_piped_within() {
     local deadline="$1"
     local out_file="$2"
@@ -87,7 +85,6 @@ exec sleep 60
 EOF
     chmod +x "$fake_daemon"
 
-    # 1. Verify S99chime start closes stdout/stderr promptly (pipe to cat does not hang)
     local rc=0
     run_piped_within 5 "$out_file" \
         env \
@@ -112,7 +109,6 @@ EOF
     PIDS_TO_CLEAN+=("$sup_pid")
     kill -0 "$sup_pid" 2>/dev/null || fail "S99chime supervisor is not running"
 
-    # Wait for first child PID
     local tries=0
     while [ ! -s "$child_pidfile" ] && [ "$tries" -lt 20 ]; do
         sleep 1
@@ -124,7 +120,6 @@ EOF
     first_pid="$(cat "$child_pidfile")"
     kill -0 "$first_pid" 2>/dev/null || fail "first child pid $first_pid not running"
 
-    # 2. Kill child and verify supervisor restarts it in ~2-3s despite log_rotate_check_interval=30
     local t0 t1 elapsed second_pid
     t0="$(date +%s)"
     kill -9 "$first_pid" 2>/dev/null || true
@@ -142,7 +137,7 @@ EOF
     t1="$(date +%s)"
     elapsed=$((t1 - t0))
 
-    [ -n "$second_pid" ] || fail "S99chime did not restart crashed child within 10s (log_rotate_check_interval=30 lag bug)"
+    [ -n "$second_pid" ] || fail "S99chime did not restart crashed child within 10s with log_rotate_check_interval=30"
     [ "$second_pid" != "$first_pid" ] || fail "restarted child PID did not change"
     if [ "$elapsed" -gt 6 ]; then
         fail "S99chime crash recovery took ${elapsed}s (expected <= 6s with RESTART_DELAY_SECONDS=2)"
@@ -232,7 +227,6 @@ test_s40network_wifi_wait() {
     # shellcheck source=/dev/null
     source /dev/stdin <<< "$(sed '/^case "\$1" in/,$d' "$S40NETWORK")"
 
-    # Case 1: wlan0 already exists -> returns immediately without sleeping
     mkdir -p "$sys_net/wlan0"
     local t0 t1
     t0="$(date +%s)"
@@ -242,14 +236,12 @@ test_s40network_wifi_wait() {
         fail "wait_for_wifi_iface slept when wlan0 already existed ($((t1 - t0))s)"
     fi
 
-    # Case 2: wlan0 appears after 1s -> succeeds
     rmdir "$sys_net/wlan0"
     (sleep 1; mkdir -p "$sys_net/wlan0") &
     local creator_pid=$!
     SYS_NET_DIR="$sys_net" WIFI_IFACE="wlan0" WIFI_WAIT_RETRIES=5 WIFI_WAIT_INTERVAL=1 wait_for_wifi_iface
     wait "$creator_pid"
 
-    # Case 3: wlan0 never appears -> returns non-zero after bounded wait
     rmdir "$sys_net/wlan0"
     local rc=0
     SYS_NET_DIR="$sys_net" WIFI_IFACE="wlan0" WIFI_WAIT_RETRIES=1 WIFI_WAIT_INTERVAL=1 wait_for_wifi_iface || rc=$?
