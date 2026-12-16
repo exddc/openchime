@@ -8,6 +8,7 @@ import {
   getCoreConfig,
   login,
   parseTopicList,
+  readCookie,
   saveCoreConfig,
   setAuthErrorHandler,
   uploadRingSound,
@@ -105,7 +106,7 @@ function sampleWrite(
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  setAuthErrorHandler(undefined);
+  setAuthErrorHandler(null);
   if (originalDocument) {
     Object.defineProperty(globalThis, "document", {
       configurable: true,
@@ -137,6 +138,16 @@ describe("parseTopicList", () => {
   });
 });
 
+describe("readCookie", () => {
+  test("falls back to raw cookie text when percent-decoding fails", () => {
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: { cookie: "chime_csrf=%E0%A4%A" },
+    });
+    expect(readCookie("chime_csrf")).toBe("%E0%A4%A");
+  });
+});
+
 describe("request helpers", () => {
   test("GET does not send a CSRF header", async () => {
     installCookies({ chime_csrf: "token" });
@@ -160,7 +171,7 @@ describe("request helpers", () => {
     expect(await calls[0]?.request.json()).toEqual({ password: "secret" });
   });
 
-  test("PUT upload sends CSRF and raw body", async () => {
+  test("PUT upload sends CSRF, audio/wav Content-Type, and raw body", async () => {
     installCookies({ chime_csrf: "csrf-token" });
     const payload = new Uint8Array([1, 2, 3]).buffer;
     const calls = mockFetch(() => jsonResponse({ message: "ok" }));
@@ -170,8 +181,41 @@ describe("request helpers", () => {
       "/api/v1/ring/sounds/ring-custom.wav",
     );
     expect(calls[0]?.request.headers.get("X-CSRF-Token")).toBe("csrf-token");
+    expect(calls[0]?.request.headers.get("Content-Type")).toBe("audio/wav");
     expect(await calls[0]?.request.arrayBuffer()).toEqual(payload);
   });
+
+  test.each([
+    [
+      "invalid_credentials",
+      401,
+      "Invalid credentials. Check your code or password and try again.",
+    ],
+    ["rate_limited", 429, "Too many attempts. Wait a moment and try again."],
+    [
+      "pairing_closed",
+      403,
+      "This device is already paired. Sign in with the admin password.",
+    ],
+    ["unauthorized", 401, "Your session expired. Sign in again."],
+    ["csrf_failed", 403, "Session verification failed. Sign in again."],
+    [
+      "auth_unavailable",
+      503,
+      "Authentication service is temporarily unavailable. Try again shortly.",
+    ],
+  ])(
+    "translates error code %s to human-readable copy",
+    async (code, status, expectedMessage) => {
+      mockFetch(() => jsonResponse({ error: code }, status));
+      await expect(getAuthStatus()).rejects.toMatchObject({
+        name: "ApiError",
+        status,
+        code,
+        message: expectedMessage,
+      });
+    },
+  );
 
   test("maps unauthorized JSON to login session loss", async () => {
     const kinds: string[] = [];
@@ -181,7 +225,7 @@ describe("request helpers", () => {
       name: "ApiError",
       status: 401,
       code: "unauthorized",
-      message: "unauthorized",
+      message: "Your session expired. Sign in again.",
     });
     expect(kinds).toEqual(["login"]);
   });
@@ -194,7 +238,7 @@ describe("request helpers", () => {
     expect(kinds).toEqual(["pair"]);
   });
 
-  test("maps csrf_failed JSON to login session loss", async () => {
+  test("maps csrf_failed JSON to login session loss and preserves explicit message", async () => {
     const kinds: string[] = [];
     setAuthErrorHandler((kind) => kinds.push(kind));
     mockFetch(() =>
@@ -293,15 +337,83 @@ describe("waitForApplyCompletion", () => {
       const state = calls === 1 ? "running" : "succeeded";
       return jsonResponse({ apply: { job_id: 9, state } });
     });
-    await waitForApplyCompletion(9, {
-      pollMs: 0,
-      timeoutMs: 1000,
-      sleep: async () => {},
-    });
+    await expect(
+      waitForApplyCompletion(9, {
+        pollMs: 0,
+        timeoutMs: 1000,
+        sleep: async () => {},
+      }),
+    ).resolves.toBe("succeeded");
     expect(calls).toBe(2);
   });
 
-  test("retries transient failures then throws the last error", async () => {
+  test("resets transient error count after a healthy poll", async () => {
+    let calls = 0;
+    mockFetch(() => {
+      calls += 1;
+      if (calls === 1 || calls === 2 || calls === 4 || calls === 5) {
+        throw new TypeError("network drop");
+      }
+      if (calls === 3) {
+        return jsonResponse({ apply: { job_id: 7, state: "running" } });
+      }
+      return jsonResponse({ apply: { job_id: 7, state: "succeeded" } });
+    });
+    await waitForApplyCompletion(7, {
+      pollMs: 0,
+      timeoutMs: 1000,
+      maxTransientErrors: 3,
+      sleep: async () => {},
+    });
+    expect(calls).toBe(6);
+  });
+
+  test("fails fast on 4xx API errors without retrying", async () => {
+    let calls = 0;
+    mockFetch(() => {
+      calls += 1;
+      return jsonResponse({ error: "unauthorized" }, 401);
+    });
+    await expect(
+      waitForApplyCompletion(5, {
+        pollMs: 0,
+        timeoutMs: 1000,
+        sleep: async () => {},
+      }),
+    ).rejects.toMatchObject({ status: 401, code: "unauthorized" });
+    expect(calls).toBe(1);
+  });
+
+  test("reports an unknown outcome when the job is superseded", async () => {
+    mockFetch(() => jsonResponse({ apply: { job_id: 12, state: "running" } }));
+    await expect(
+      waitForApplyCompletion(10, {
+        pollMs: 0,
+        timeoutMs: 1000,
+        sleep: async () => {},
+      }),
+    ).resolves.toBe("unknown");
+  });
+
+  test("reports an unknown outcome when apply status resets mid-poll", async () => {
+    let calls = 0;
+    mockFetch(() => {
+      calls += 1;
+      return calls === 1
+        ? jsonResponse({ apply: { job_id: 10, state: "running" } })
+        : jsonResponse({ apply: { job_id: 0, state: "idle" } });
+    });
+    await expect(
+      waitForApplyCompletion(10, {
+        pollMs: 0,
+        timeoutMs: 1000,
+        sleep: async () => {},
+      }),
+    ).resolves.toBe("unknown");
+    expect(calls).toBe(2);
+  });
+
+  test("retries transient failures up to the configured limit then throws", async () => {
     let calls = 0;
     mockFetch(() => {
       calls += 1;
@@ -311,6 +423,7 @@ describe("waitForApplyCompletion", () => {
       waitForApplyCompletion(3, {
         pollMs: 0,
         timeoutMs: 1000,
+        maxTransientErrors: 5,
         sleep: async () => {},
       }),
     ).rejects.toMatchObject({ message: "apply_busy" });
