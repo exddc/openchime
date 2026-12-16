@@ -9,12 +9,12 @@ if [ ! -f "$DTS" ]; then
     exit 1
 fi
 
-if ! command -v dtc >/dev/null 2>&1; then
+if ! command -v dtc >/dev/null 2>&1 || ! command -v fdtget >/dev/null 2>&1; then
     if [ "${CI:-}" = "true" ] || [ "${REQUIRE_DTC:-0}" = "1" ]; then
-        echo '[test-ring-audio-overlay] ERROR: dtc not found (install device-tree-compiler)' >&2
+        echo '[test-ring-audio-overlay] ERROR: dtc/fdtget not found (install device-tree-compiler)' >&2
         exit 1
     fi
-    echo '[test-ring-audio-overlay] skipped: dtc not found (set REQUIRE_DTC=1 to fail)'
+    echo '[test-ring-audio-overlay] skipped: dtc/fdtget not found (set REQUIRE_DTC=1 to fail)'
     exit 0
 fi
 
@@ -22,7 +22,6 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 DTBO="$TMP_DIR/openchime-ring-audio.dtbo"
-DECOMPILED="$TMP_DIR/openchime-ring-audio.decompiled.dts"
 
 dtc -@ -I dts -O dtb -W no-unit_address_vs_reg -o "$DTBO" "$DTS"
 [ -s "$DTBO" ] || {
@@ -30,25 +29,36 @@ dtc -@ -I dts -O dtb -W no-unit_address_vs_reg -o "$DTBO" "$DTS"
     exit 1
 }
 
-dtc -I dtb -O dts -W no-unit_address_vs_reg -o "$DECOMPILED" "$DTBO"
+CPU_EP=/fragment@0/__overlay__/port/endpoint
+AMP=/fragment@1/__overlay__/ring-amp
+MIC=/fragment@1/__overlay__/ring-mic
+CARD=/fragment@2/__overlay__
 
-assert_match() {
-    local pattern="$1"
-    local description="$2"
-    if ! grep -Eq "$pattern" "$DECOMPILED"; then
-        echo "[test-ring-audio-overlay] ERROR: missing $description in decompiled overlay" >&2
-        cat "$DECOMPILED" >&2
-        exit 1
-    fi
+fail() {
+    echo "[test-ring-audio-overlay] ERROR: $*" >&2
+    exit 1
 }
 
-assert_match 'dai-tdm-slot-num[[:space:]]*=[[:space:]]*<(0x0*2|2)>;' 'dai-tdm-slot-num = <2>'
-assert_match 'dai-tdm-slot-width[[:space:]]*=[[:space:]]*<(0x0*20|32)>;' 'dai-tdm-slot-width = <32>'
-assert_match 'format[[:space:]]*=[[:space:]]*"i2s";' 'format = "i2s"'
-assert_match 'bitclock-master;' 'bitclock-master'
-assert_match 'frame-master;' 'frame-master'
-assert_match 'compatible[[:space:]]*=[[:space:]]*"maxim,max98357a";' 'maxim,max98357a codec'
-assert_match 'compatible[[:space:]]*=[[:space:]]*"adi,adau7002";' 'adi,adau7002 codec'
-assert_match 'compatible[[:space:]]*=[[:space:]]*"audio-graph-card2";' 'audio-graph-card2 card'
+assert_prop() {
+    local node="$1" prop="$2" type="$3" expected="$4" actual
+    actual="$(fdtget -t "$type" "$DTBO" "$node" "$prop" 2>&1)" ||
+        fail "$node is missing $prop ($actual)"
+    [ "$actual" = "$expected" ] ||
+        fail "$node $prop is '$actual', expected '$expected'"
+}
+
+assert_flag() {
+    local node="$1" prop="$2"
+    fdtget "$DTBO" "$node" "$prop" >/dev/null 2>&1 || fail "$node is missing $prop"
+}
+
+assert_prop "$CPU_EP" dai-tdm-slot-num u 2
+assert_prop "$CPU_EP" dai-tdm-slot-width u 32
+assert_prop "$CPU_EP" format s i2s
+assert_flag "$CPU_EP" bitclock-master
+assert_flag "$CPU_EP" frame-master
+assert_prop "$AMP" compatible s maxim,max98357a
+assert_prop "$MIC" compatible s adi,adau7002
+assert_prop "$CARD" compatible s audio-graph-card2
 
 echo '[test-ring-audio-overlay] passed'
