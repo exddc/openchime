@@ -455,7 +455,11 @@ HttpResponse WebApi::HandlePostCoreConfig(const HttpRequest &request) {
 HttpResponse WebApi::HandleWifiScan() {
     WifiScanResult scan;
     {
-        const std::lock_guard<std::mutex> lock(wifi_scan_mutex_);
+        const std::unique_lock<std::mutex> lock(wifi_scan_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return JsonHttpError(409, "scan_in_progress",
+                                 "a Wi-Fi scan is already running; try again when it finishes");
+        }
         scan = wifi_scanner_.Scan();
     }
     if (!scan.success) {
