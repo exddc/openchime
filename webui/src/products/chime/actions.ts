@@ -233,32 +233,26 @@ export function validateConfigForm(
     errors.volume_notifications = `Notifications volume must be an integer between ${CORE_CONFIG_INT_BOUNDS.volume_notifications.min} and ${CORE_CONFIG_INT_BOUNDS.volume_notifications.max}.`;
   }
 
-  if (state.notificationSuccessSoundPath.length > 0) {
-    const trimmed = state.notificationSuccessSoundPath.trim();
-    if (!trimmed) {
-      errors.notification_success_sound_path =
-        "Success sound path must not be blank spaces.";
-    } else if (hasNewline(trimmed)) {
-      errors.notification_success_sound_path =
-        "Success sound path must not contain newlines.";
-    } else if (trimmed.length > 256) {
-      errors.notification_success_sound_path =
-        "Success sound path must be 256 characters or fewer.";
-    }
+  const successPath = state.notificationSuccessSoundPath.trim();
+  if (!successPath) {
+    errors.notification_success_sound_path = "Success sound path is required.";
+  } else if (hasNewline(successPath)) {
+    errors.notification_success_sound_path =
+      "Success sound path must not contain newlines.";
+  } else if (successPath.length > 256) {
+    errors.notification_success_sound_path =
+      "Success sound path must be 256 characters or fewer.";
   }
 
-  if (state.notificationFailureSoundPath.length > 0) {
-    const trimmed = state.notificationFailureSoundPath.trim();
-    if (!trimmed) {
-      errors.notification_failure_sound_path =
-        "Failure sound path must not be blank spaces.";
-    } else if (hasNewline(trimmed)) {
-      errors.notification_failure_sound_path =
-        "Failure sound path must not contain newlines.";
-    } else if (trimmed.length > 256) {
-      errors.notification_failure_sound_path =
-        "Failure sound path must be 256 characters or fewer.";
-    }
+  const failurePath = state.notificationFailureSoundPath.trim();
+  if (!failurePath) {
+    errors.notification_failure_sound_path = "Failure sound path is required.";
+  } else if (hasNewline(failurePath)) {
+    errors.notification_failure_sound_path =
+      "Failure sound path must not contain newlines.";
+  } else if (failurePath.length > 256) {
+    errors.notification_failure_sound_path =
+      "Failure sound path must be 256 characters or fewer.";
   }
 
   return errors;

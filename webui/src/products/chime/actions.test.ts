@@ -87,6 +87,24 @@ describe("validateConfigForm", () => {
     expect(errors.volume_notifications).toContain("0 and 100");
   });
 
+  test("requires notification sound paths whether empty or blank", () => {
+    for (const path of ["", "   "]) {
+      const errors = validateConfigForm(
+        sampleFormState({
+          notificationSuccessSoundPath: path,
+          notificationFailureSoundPath: path,
+        }),
+        { wifiPasswordSet: true },
+      );
+      expect(errors.notification_success_sound_path).toBe(
+        "Success sound path is required.",
+      );
+      expect(errors.notification_failure_sound_path).toBe(
+        "Failure sound path is required.",
+      );
+    }
+  });
+
   test("handles cleared numeric inputs bound as null without throwing", () => {
     const errors = validateConfigForm(
       {
