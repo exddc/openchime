@@ -1,8 +1,8 @@
 <script lang="ts">
   import { CORE_CONFIG_INT_BOUNDS } from "../../generated/config_schema";
 
-  export let volumeRing: number | string;
-  export let volumeNotifications: number | string;
+  export let volumeRing: number | string | null | undefined;
+  export let volumeNotifications: number | string | null | undefined;
   export let disabled: boolean;
   export let fieldErrors: Record<string, string> = {};
 </script>

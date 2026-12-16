@@ -5,7 +5,7 @@
   } from "../../generated/config_schema";
 
   export let mqttHost: string;
-  export let mqttPort: number | string;
+  export let mqttPort: number | string | null | undefined;
   export let mqttClientId: string;
   export let mqttUsername: string;
   export let mqttPassword: string;

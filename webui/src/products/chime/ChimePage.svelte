@@ -41,7 +41,7 @@
   let wifiPassword = "";
   let wifiPasswordSet = false;
   let mqttHost = CORE_CONFIG_DEFAULTS.mqtt_host;
-  let mqttPort: number | string = CORE_CONFIG_DEFAULTS.mqtt_port;
+  let mqttPort: ConfigFormState["mqttPort"] = CORE_CONFIG_DEFAULTS.mqtt_port;
   let mqttClientId = CORE_CONFIG_DEFAULTS.mqtt_client_id;
   let mqttUsername = CORE_CONFIG_DEFAULTS.mqtt_username;
   let mqttPassword = "";
@@ -57,8 +57,8 @@
     CORE_CONFIG_DEFAULTS.notification_success_sound_path ?? "";
   let notificationFailureSoundPath =
     CORE_CONFIG_DEFAULTS.notification_failure_sound_path ?? "";
-  let volumeRing: number | string = CORE_CONFIG_DEFAULTS.volume_ring;
-  let volumeNotifications: number | string =
+  let volumeRing: ConfigFormState["volumeRing"] = CORE_CONFIG_DEFAULTS.volume_ring;
+  let volumeNotifications: ConfigFormState["volumeNotifications"] =
     CORE_CONFIG_DEFAULTS.volume_notifications;
   let mqttTopics = "";
 
