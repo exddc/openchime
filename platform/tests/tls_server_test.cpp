@@ -9,6 +9,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include <arpa/inet.h>
@@ -96,6 +97,117 @@ std::string TlsExchange(const std::string &bind_address, int port, const std::st
     SSL_free(ssl);
     SSL_CTX_free(ctx);
     close(fd);
+    return response;
+}
+
+class TlsClient {
+  public:
+    explicit TlsClient(int port, int receive_buffer_bytes = 0) {
+        fd_ = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd_ < 0) {
+            return;
+        }
+        timeval timeout_tv{};
+        timeout_tv.tv_sec = 5;
+        setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout_tv, sizeof(timeout_tv));
+        setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &timeout_tv, sizeof(timeout_tv));
+        if (receive_buffer_bytes > 0) {
+            setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &receive_buffer_bytes, sizeof(receive_buffer_bytes));
+        }
+
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(static_cast<uint16_t>(port));
+        inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+        if (connect(fd_, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)) != 0) {
+            return;
+        }
+
+        ctx_ = SSL_CTX_new(TLS_client_method());
+        if (ctx_ == nullptr) {
+            return;
+        }
+        SSL_CTX_set_verify(ctx_, SSL_VERIFY_NONE, nullptr);
+        ssl_ = SSL_new(ctx_);
+        if (ssl_ == nullptr) {
+            return;
+        }
+        SSL_set_fd(ssl_, fd_);
+        connected_ = SSL_connect(ssl_) == 1;
+    }
+
+    ~TlsClient() {
+        if (ssl_ != nullptr) {
+            SSL_free(ssl_);
+        }
+        if (ctx_ != nullptr) {
+            SSL_CTX_free(ctx_);
+        }
+        if (fd_ >= 0) {
+            close(fd_);
+        }
+    }
+
+    TlsClient(const TlsClient &) = delete;
+    TlsClient &operator=(const TlsClient &) = delete;
+
+    bool connected() const { return connected_; }
+
+    bool Write(std::string_view data) {
+        std::size_t offset = 0;
+        while (offset < data.size()) {
+            const int written = SSL_write(ssl_, data.data() + offset, static_cast<int>(data.size() - offset));
+            if (written <= 0) {
+                return false;
+            }
+            offset += static_cast<std::size_t>(written);
+        }
+        return true;
+    }
+
+    std::string ReadAll(std::size_t chunk_bytes = 2048, std::chrono::milliseconds pause = {}) {
+        std::string received;
+        std::string buffer(chunk_bytes, '\0');
+        for (;;) {
+            const int bytes = SSL_read(ssl_, buffer.data(), static_cast<int>(buffer.size()));
+            if (bytes <= 0) {
+                return received;
+            }
+            received.append(buffer.data(), static_cast<std::size_t>(bytes));
+            if (pause.count() > 0) {
+                std::this_thread::sleep_for(pause);
+            }
+        }
+    }
+
+  private:
+    int fd_ = -1;
+    SSL_CTX *ctx_ = nullptr;
+    SSL *ssl_ = nullptr;
+    bool connected_ = false;
+};
+
+std::string ResponseBody(const std::string &response) {
+    const auto headers_end = response.find("\r\n\r\n");
+    return headers_end == std::string::npos ? std::string() : response.substr(headers_end + 4);
+}
+
+oc::http::TlsServerConfig TimeoutTestConfig(const std::filesystem::path &dir,
+                                            std::chrono::milliseconds request_timeout) {
+    oc::http::TlsServerConfig config;
+    config.bind_address = "127.0.0.1";
+    config.port = 0;
+    config.cert_path = (dir / "cert.pem").string();
+    config.key_path = (dir / "key.pem").string();
+    config.request_timeout = request_timeout;
+    return config;
+}
+
+oc::http::HttpResponse BodySizeResponse(const oc::http::HttpRequest &request) {
+    oc::http::HttpResponse response;
+    response.status = 200;
+    response.content_type = "text/plain";
+    response.body = std::to_string(request.body.size());
     return response;
 }
 
@@ -505,6 +617,108 @@ TEST_SUITE("tls_server") {
 
         CHECK(ok_after_raw.find("HTTP/1.1 200 OK\r\n") == 0);
         CHECK(raw_elapsed < std::chrono::seconds(2));
+        server.Stop();
+    }
+
+    TEST_CASE("accepts a slow but steady upload that outlasts the request timeout") {
+        const ScopedTempDir tmp;
+        NullLogger logger;
+        const auto config = TimeoutTestConfig(tmp.path(), std::chrono::milliseconds(300));
+        oc::http::TlsServer server(logger, config, BodySizeResponse);
+        REQUIRE(server.Start());
+
+        TlsClient client(server.port());
+        REQUIRE(client.connected());
+        const auto started = std::chrono::steady_clock::now();
+        REQUIRE(client.Write("PUT /upload HTTP/1.1\r\nContent-Length: 65536\r\n\r\n"));
+        const std::string chunk(4096, 'a');
+        for (int i = 0; i < 16; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            REQUIRE(client.Write(chunk));
+        }
+        const auto upload_elapsed = std::chrono::steady_clock::now() - started;
+        const std::string response = client.ReadAll();
+
+        CHECK(upload_elapsed > config.request_timeout);
+        CHECK(response.find("HTTP/1.1 200 OK\r\n") == 0);
+        CHECK(ResponseBody(response) == "65536");
+        server.Stop();
+    }
+
+    TEST_CASE("cuts off a stalled or too slow request body") {
+        const ScopedTempDir tmp;
+        NullLogger logger;
+        const auto config = TimeoutTestConfig(tmp.path(), std::chrono::milliseconds(300));
+        oc::http::TlsServer server(logger, config, BodySizeResponse);
+        REQUIRE(server.Start());
+
+        SUBCASE("stalled body") {
+            TlsClient client(server.port());
+            REQUIRE(client.connected());
+            REQUIRE(client.Write("PUT /upload HTTP/1.1\r\nContent-Length: 65536\r\n\r\n" + std::string(4096, 'a')));
+            const auto started = std::chrono::steady_clock::now();
+            const std::string response = client.ReadAll();
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+
+            CHECK(response.empty());
+            CHECK(elapsed < std::chrono::milliseconds(1500));
+        }
+
+        SUBCASE("body trickled below the minimum rate") {
+            TlsClient client(server.port());
+            REQUIRE(client.connected());
+            REQUIRE(client.Write("PUT /upload HTTP/1.1\r\nContent-Length: 4096\r\n\r\n"));
+            const std::string chunk(64, 'a');
+            const auto started = std::chrono::steady_clock::now();
+            for (int i = 0; i < 30 && client.Write(chunk); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            const std::string response = client.ReadAll();
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+
+            CHECK(response.empty());
+            CHECK(elapsed < std::chrono::milliseconds(1500));
+        }
+        server.Stop();
+    }
+
+    TEST_CASE("keeps writing to a slow steady reader and cuts off a stalled reader") {
+        const ScopedTempDir tmp;
+        NullLogger logger;
+        const auto config = TimeoutTestConfig(tmp.path(), std::chrono::milliseconds(500));
+        constexpr std::size_t kBodyBytes = 4 * 1024 * 1024;
+        oc::http::TlsServer server(logger, config, [](const oc::http::HttpRequest &) {
+            oc::http::HttpResponse response;
+            response.status = 200;
+            response.content_type = "application/octet-stream";
+            response.body.assign(kBodyBytes, 'x');
+            return response;
+        });
+        REQUIRE(server.Start());
+        const std::string request = "GET /large HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+        SUBCASE("slow steady reader") {
+            TlsClient client(server.port());
+            REQUIRE(client.connected());
+            REQUIRE(client.Write(request));
+            const auto started = std::chrono::steady_clock::now();
+            const std::string response = client.ReadAll(16384, std::chrono::milliseconds(5));
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+
+            CHECK(elapsed > config.request_timeout);
+            CHECK(response.find("HTTP/1.1 200 OK\r\n") == 0);
+            CHECK(ResponseBody(response).size() == kBodyBytes);
+        }
+
+        SUBCASE("reader that stops reading") {
+            TlsClient client(server.port(), 16 * 1024);
+            REQUIRE(client.connected());
+            REQUIRE(client.Write(request));
+            std::this_thread::sleep_for(config.request_timeout * 2);
+            const std::string response = client.ReadAll();
+
+            CHECK(ResponseBody(response).size() < kBodyBytes);
+        }
         server.Stop();
     }
 

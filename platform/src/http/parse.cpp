@@ -384,7 +384,8 @@ HttpParseResult ParseHttpRequest(std::string_view raw) {
     return result;
 }
 
-bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *error) {
+bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *error,
+                     const HttpHeadersParsedFn &on_headers) {
     if (!read || request == nullptr || error == nullptr) {
         if (error != nullptr) {
             *error = "invalid reader";
@@ -423,6 +424,9 @@ bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *
 
     std::string body = data.substr(headers_end + 4);
     const std::size_t content_length = parsed.content_length;
+    if (on_headers) {
+        on_headers(content_length);
+    }
     while (body.size() < content_length) {
         const std::size_t remaining = content_length - body.size();
         const std::size_t to_read = std::min(buffer.size(), remaining);

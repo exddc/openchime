@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -157,13 +158,15 @@ int SslReadWithDeadline(SSL *ssl, int fd, char *buffer, int length, std::chrono:
     }
 }
 
-bool WriteAllSsl(SSL *ssl, int fd, const std::string &data, std::chrono::steady_clock::time_point deadline) {
+bool WriteAllSsl(SSL *ssl, int fd, const std::string &data, std::chrono::milliseconds stall_timeout) {
     std::size_t offset = 0;
+    auto deadline = std::chrono::steady_clock::now() + stall_timeout;
     while (offset < data.size()) {
         const int chunk = static_cast<int>(std::min<std::size_t>(data.size() - offset, 16384));
         const int written = SSL_write(ssl, data.data() + offset, chunk);
         if (written > 0) {
             offset += static_cast<std::size_t>(written);
+            deadline = std::chrono::steady_clock::now() + stall_timeout;
             continue;
         }
         if (!WaitForSslIo(fd, SSL_get_error(ssl, written), deadline)) {
@@ -316,9 +319,15 @@ bool GenerateSelfSignedCertificate(const std::string &cert_path, const std::stri
 }
 
 constexpr int kHandlerWorkers = 2;
-constexpr auto kResponseWriteTimeout = std::chrono::seconds(10);
+constexpr std::chrono::milliseconds kResponseWriteStallTimeout{10000};
+constexpr std::int64_t kMinBodyBytesPerSecond = 32 * 1024;
 constexpr std::size_t kMaxPendingClients = 16;
 constexpr std::size_t kMaxHashJobs = 4;
+
+std::chrono::milliseconds BodyTransferAllowance(std::size_t content_length) {
+    const auto capped = static_cast<std::int64_t>(std::min(content_length, kMaxBodyBytes));
+    return std::chrono::milliseconds(capped * 1000 / kMinBodyBytesPerSecond);
+}
 
 } // namespace
 
@@ -678,12 +687,10 @@ bool TlsServer::EnqueueHashJob(int client_fd, void *ssl, HttpRequest request) {
 
 void TlsServer::CompleteConnection(void *ssl, int client_fd, const HttpResponse &response) {
     if (ssl != nullptr) {
-        const auto write_timeout =
-            config_.request_timeout.count() > 0
-                ? std::min<std::chrono::milliseconds>(config_.request_timeout, kResponseWriteTimeout)
-                : kResponseWriteTimeout;
-        const auto write_deadline = std::chrono::steady_clock::now() + write_timeout;
-        WriteAllSsl(static_cast<SSL *>(ssl), client_fd, FormatHttpResponse(response), write_deadline);
+        const auto stall_timeout = config_.request_timeout.count() > 0
+                                       ? std::min(config_.request_timeout, kResponseWriteStallTimeout)
+                                       : kResponseWriteStallTimeout;
+        WriteAllSsl(static_cast<SSL *>(ssl), client_fd, FormatHttpResponse(response), stall_timeout);
     }
     ReleaseConnection(ssl, client_fd);
 }
@@ -713,7 +720,7 @@ void TlsServer::InterruptClients() {
 
 void TlsServer::HandleConnection(int client_fd) {
     const auto request_timeout = config_.request_timeout.count() > 0 ? config_.request_timeout : kDefaultRequestTimeout;
-    const auto deadline = std::chrono::steady_clock::now() + request_timeout;
+    const auto header_deadline = std::chrono::steady_clock::now() + request_timeout;
 
     SSL *ssl = SSL_new(static_cast<SSL_CTX *>(ssl_ctx_));
     if (ssl == nullptr) {
@@ -722,7 +729,7 @@ void TlsServer::HandleConnection(int client_fd) {
     }
 
     SSL_set_fd(ssl, client_fd);
-    if (!SslAcceptWithDeadline(ssl, client_fd, deadline)) {
+    if (!SslAcceptWithDeadline(ssl, client_fd, header_deadline)) {
         ReleaseConnection(ssl, client_fd);
         return;
     }
@@ -730,7 +737,12 @@ void TlsServer::HandleConnection(int client_fd) {
     HttpRequest request;
     std::string read_error;
     bool io_failed = false;
-    const HttpReadFn reader = [ssl, client_fd, deadline, &io_failed](char *buffer, std::size_t length) -> int {
+    std::optional<std::chrono::steady_clock::time_point> body_deadline;
+    const HttpReadFn reader = [ssl, client_fd, header_deadline, request_timeout, &body_deadline,
+                               &io_failed](char *buffer, std::size_t length) -> int {
+        const auto deadline = body_deadline
+                                  ? std::min(*body_deadline, std::chrono::steady_clock::now() + request_timeout)
+                                  : header_deadline;
         const int to_read = static_cast<int>(std::min(length, static_cast<std::size_t>(16384)));
         const int bytes = SslReadWithDeadline(ssl, client_fd, buffer, to_read, deadline);
         if (bytes <= 0) {
@@ -739,7 +751,10 @@ void TlsServer::HandleConnection(int client_fd) {
         }
         return bytes;
     };
-    if (!ReadHttpRequest(reader, &request, &read_error)) {
+    const HttpHeadersParsedFn on_headers = [request_timeout, &body_deadline](std::size_t content_length) {
+        body_deadline = std::chrono::steady_clock::now() + request_timeout + BodyTransferAllowance(content_length);
+    };
+    if (!ReadHttpRequest(reader, &request, &read_error, on_headers)) {
         if (io_failed) {
             ReleaseConnection(ssl, client_fd);
             return;

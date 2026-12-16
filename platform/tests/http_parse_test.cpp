@@ -112,6 +112,28 @@ TEST_SUITE("http_parse") {
         CHECK(error == "invalid Content-Length");
     }
 
+    TEST_CASE("streaming reader reports Content-Length before reading the body") {
+        oc::http::HttpRequest request;
+        std::string error;
+        const std::string raw = "PUT /sound HTTP/1.1\r\nContent-Length: 300\r\n\r\n" + std::string(300, 'a');
+        const auto source = ReaderFromString(raw, 16);
+        std::size_t bytes_read = 0;
+        const oc::http::HttpReadFn reader = [&](char *buffer, std::size_t length) {
+            const int bytes = source(buffer, length);
+            bytes_read += bytes > 0 ? static_cast<std::size_t>(bytes) : 0;
+            return bytes;
+        };
+        std::size_t reported = 0;
+        std::size_t bytes_read_when_reported = 0;
+        REQUIRE(oc::http::ReadHttpRequest(reader, &request, &error, [&](std::size_t content_length) {
+            reported = content_length;
+            bytes_read_when_reported = bytes_read;
+        }));
+        CHECK(reported == 300);
+        CHECK(bytes_read_when_reported < raw.size());
+        CHECK(request.body.size() == 300);
+    }
+
     TEST_CASE("streaming reader rejects Transfer-Encoding and TE plus Content-Length") {
         oc::http::HttpRequest request;
         std::string error;
