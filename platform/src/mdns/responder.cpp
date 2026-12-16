@@ -41,6 +41,7 @@ constexpr int kMaxCompressionJumps = 8;
 
 constexpr auto kAnnounceInterval = std::chrono::seconds(120);
 constexpr auto kIpRefreshInterval = std::chrono::seconds(30);
+constexpr auto kQueryIpRefreshInterval = std::chrono::seconds(1);
 constexpr int kNoIpRetryMs = 2000;
 
 #if !defined(__linux__) || !defined(SOCK_CLOEXEC) || !defined(SOCK_NONBLOCK)
@@ -396,6 +397,10 @@ bool MdnsResponder::Start() {
     if (running_.load()) {
         return true;
     }
+    if (thread_.joinable()) {
+        thread_.join();
+        CloseFds();
+    }
 
     if (!CreateWakeupPipe(&wakeup_pipe_)) {
         logger_.Error("webd", "mDNS wakeup pipe failed");
@@ -464,9 +469,7 @@ bool MdnsResponder::Start() {
 }
 
 void MdnsResponder::Stop() {
-    if (!running_.exchange(false)) {
-        return;
-    }
+    running_.store(false);
 
     if (wakeup_pipe_[1] >= 0) {
         const uint8_t wake = 1;
@@ -514,43 +517,47 @@ void MdnsResponder::Run() {
 
     bool has_cached_answer = false;
     in_addr cached_ip{};
+    in_addr announced_ip{};
     std::vector<uint8_t> cached_answer;
     auto last_ip_refresh = std::chrono::steady_clock::now();
     auto last_announce = std::chrono::steady_clock::now();
     bool announced = false;
 
-    while (running_.load()) {
-        const auto now = std::chrono::steady_clock::now();
-        bool ip_changed = false;
-
-        if (!has_cached_answer || now - last_ip_refresh >= kIpRefreshInterval) {
-            in_addr ip_addr{};
-            std::string ip_error;
-            if (!GetInterfaceIPv4(interface_name_, &ip_addr, &ip_error)) {
-                has_cached_answer = false;
-                cached_answer.clear();
-                logger_.Warn("webd", "mDNS skipped: " + ip_error);
-                WaitForRetry(kNoIpRetryMs);
-                continue;
-            }
-
-            if (!has_cached_answer || cached_ip.s_addr != ip_addr.s_addr) {
-                std::vector<uint8_t> answer = detail::BuildAnswerPacket(fqdn, ip_addr);
-                if (answer.empty()) {
-                    has_cached_answer = false;
-                    cached_answer.clear();
-                    logger_.Warn("webd", "mDNS failed to build answer packet");
-                    WaitForRetry(kNoIpRetryMs);
-                    continue;
-                }
-                ip_changed = has_cached_answer;
-                cached_ip = ip_addr;
-                cached_answer = std::move(answer);
-                has_cached_answer = true;
-            }
-            last_ip_refresh = now;
+    const auto refresh_answer = [&](std::chrono::steady_clock::time_point now) {
+        in_addr ip_addr{};
+        std::string ip_error;
+        if (!GetInterfaceIPv4(interface_name_, &ip_addr, &ip_error)) {
+            has_cached_answer = false;
+            cached_answer.clear();
+            logger_.Warn("webd", "mDNS skipped: " + ip_error);
+            return false;
         }
 
+        if (!has_cached_answer || cached_ip.s_addr != ip_addr.s_addr) {
+            std::vector<uint8_t> answer = detail::BuildAnswerPacket(fqdn, ip_addr);
+            if (answer.empty()) {
+                has_cached_answer = false;
+                cached_answer.clear();
+                logger_.Warn("webd", "mDNS failed to build answer packet");
+                return false;
+            }
+            cached_ip = ip_addr;
+            cached_answer = std::move(answer);
+            has_cached_answer = true;
+        }
+        last_ip_refresh = now;
+        return true;
+    };
+
+    while (running_.load()) {
+        const auto now = std::chrono::steady_clock::now();
+
+        if ((!has_cached_answer || now - last_ip_refresh >= kIpRefreshInterval) && !refresh_answer(now)) {
+            WaitForRetry(kNoIpRetryMs);
+            continue;
+        }
+
+        const bool ip_changed = announced && announced_ip.s_addr != cached_ip.s_addr;
         if (configured_port_ == kMdnsPort && (!announced || ip_changed || now - last_announce >= kAnnounceInterval)) {
             sockaddr_in multicast_addr{};
             multicast_addr.sin_family = AF_INET;
@@ -561,6 +568,7 @@ void MdnsResponder::Run() {
                    reinterpret_cast<struct sockaddr *>(&multicast_addr), sizeof(multicast_addr));
             last_announce = now;
             announced = true;
+            announced_ip = cached_ip;
         }
 
         const auto next_refresh = last_ip_refresh + kIpRefreshInterval;
@@ -614,6 +622,11 @@ void MdnsResponder::Run() {
 
         const std::span<const uint8_t> request(request_buffer.data(), static_cast<std::size_t>(bytes));
         if (!detail::QueryRequestsHost(request, fqdn)) {
+            continue;
+        }
+
+        const auto query_time = std::chrono::steady_clock::now();
+        if (query_time - last_ip_refresh >= kQueryIpRefreshInterval && !refresh_answer(query_time)) {
             continue;
         }
 

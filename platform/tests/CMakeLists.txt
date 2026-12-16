@@ -32,7 +32,8 @@ if(OC_BUILD_HTTP)
     tls_server_test.cpp
     wifi_scan_test.cpp)
 
-  target_include_directories(oc_platform_http_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_include_directories(oc_platform_http_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+                                                            "${CMAKE_CURRENT_SOURCE_DIR}/../src")
   target_compile_options(oc_platform_http_tests PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(oc_platform_http_tests PRIVATE oc_platform_http doctest::doctest)
 

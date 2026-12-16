@@ -1,3 +1,4 @@
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -6,7 +7,12 @@
 #include <vector>
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
 
 #include "doctest.h"
 #include "mdns/dns_packet.h"
@@ -14,6 +20,19 @@
 #include "test_support.h"
 
 namespace {
+
+bool HasNonLoopbackIPv4() {
+    ifaddrs *addrs = nullptr;
+    if (getifaddrs(&addrs) != 0) {
+        return false;
+    }
+    bool found = false;
+    for (ifaddrs *it = addrs; it != nullptr && !found; it = it->ifa_next) {
+        found = it->ifa_addr != nullptr && it->ifa_addr->sa_family == AF_INET && (it->ifa_flags & IFF_LOOPBACK) == 0;
+    }
+    freeifaddrs(addrs);
+    return found;
+}
 
 std::vector<uint8_t> BuildQueryPacket(const std::string &fqdn, uint16_t flags, uint16_t qtype, uint16_t qclass) {
     const std::vector<uint8_t> name = oc::mdns::detail::EncodeDnsName(fqdn);
@@ -184,6 +203,45 @@ TEST_SUITE("mdns") {
             CHECK(elapsed < std::chrono::milliseconds(200));
         }
 
+        responder.Stop();
+    }
+
+    TEST_CASE("MdnsResponder answers host queries over UDP and ignores DNS responses") {
+        if (!HasNonLoopbackIPv4()) {
+            MESSAGE("skipped: host has no non-loopback IPv4 address");
+            return;
+        }
+        NullLogger logger;
+        oc::mdns::MdnsResponder responder(logger, "test-chime", "", 0);
+        REQUIRE(responder.Start());
+
+        const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        REQUIRE(fd >= 0);
+        timeval receive_timeout{};
+        receive_timeout.tv_usec = 500000;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof(receive_timeout));
+        sockaddr_in destination{};
+        destination.sin_family = AF_INET;
+        destination.sin_port = htons(responder.port());
+        destination.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+        const auto exchange = [&](const std::vector<uint8_t> &packet) {
+            sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr *>(&destination),
+                   sizeof(destination));
+            std::array<uint8_t, 1500> buffer{};
+            const ssize_t received = recv(fd, buffer.data(), buffer.size(), 0);
+            return received > 0 ? std::vector<uint8_t>(buffer.begin(), buffer.begin() + received)
+                                : std::vector<uint8_t>{};
+        };
+
+        CHECK(exchange(BuildQueryPacket("test-chime.local", 0x8400, 1, 1)).empty());
+
+        const std::vector<uint8_t> answer = exchange(BuildQueryPacket("test-chime.local", 0x0000, 1, 1));
+        REQUIRE(answer.size() >= 12);
+        CHECK(answer[2] == 0x84);
+        CHECK(answer[7] == 1);
+
+        close(fd);
         responder.Stop();
     }
 }
