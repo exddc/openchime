@@ -337,11 +337,13 @@ describe("waitForApplyCompletion", () => {
       const state = calls === 1 ? "running" : "succeeded";
       return jsonResponse({ apply: { job_id: 9, state } });
     });
-    await waitForApplyCompletion(9, {
-      pollMs: 0,
-      timeoutMs: 1000,
-      sleep: async () => {},
-    });
+    await expect(
+      waitForApplyCompletion(9, {
+        pollMs: 0,
+        timeoutMs: 1000,
+        sleep: async () => {},
+      }),
+    ).resolves.toBe("succeeded");
     expect(calls).toBe(2);
   });
 
@@ -382,20 +384,33 @@ describe("waitForApplyCompletion", () => {
     expect(calls).toBe(1);
   });
 
-  test("exits cleanly when apply job_id is superseded or reset to 0", async () => {
+  test("reports an unknown outcome when the job is superseded", async () => {
     mockFetch(() => jsonResponse({ apply: { job_id: 12, state: "running" } }));
-    await waitForApplyCompletion(10, {
-      pollMs: 0,
-      timeoutMs: 1000,
-      sleep: async () => {},
-    });
+    await expect(
+      waitForApplyCompletion(10, {
+        pollMs: 0,
+        timeoutMs: 1000,
+        sleep: async () => {},
+      }),
+    ).resolves.toBe("unknown");
+  });
 
-    mockFetch(() => jsonResponse({ apply: { job_id: 0, state: "idle" } }));
-    await waitForApplyCompletion(10, {
-      pollMs: 0,
-      timeoutMs: 1000,
-      sleep: async () => {},
+  test("reports an unknown outcome when apply status resets mid-poll", async () => {
+    let calls = 0;
+    mockFetch(() => {
+      calls += 1;
+      return calls === 1
+        ? jsonResponse({ apply: { job_id: 10, state: "running" } })
+        : jsonResponse({ apply: { job_id: 0, state: "idle" } });
     });
+    await expect(
+      waitForApplyCompletion(10, {
+        pollMs: 0,
+        timeoutMs: 1000,
+        sleep: async () => {},
+      }),
+    ).resolves.toBe("unknown");
+    expect(calls).toBe(2);
   });
 
   test("retries transient failures up to the configured limit then throws", async () => {

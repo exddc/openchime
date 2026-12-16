@@ -108,6 +108,8 @@ export type SystemVersionResponse = {
   message?: string;
 };
 
+export type ApplyOutcome = "succeeded" | "unknown";
+
 export type ApplyPollOptions = {
   timeoutMs?: number;
   pollMs?: number;
@@ -380,7 +382,7 @@ export async function saveCoreConfig(
 export async function waitForApplyCompletion(
   jobId: number,
   options: ApplyPollOptions = {},
-): Promise<void> {
+): Promise<ApplyOutcome> {
   const timeoutMs = options.timeoutMs ?? 90_000;
   const pollMs = options.pollMs ?? 800;
   const maxTransientErrors =
@@ -409,11 +411,11 @@ export async function waitForApplyCompletion(
     }
     if (apply) {
       if (apply.job_id === 0 || apply.job_id > jobId) {
-        return;
+        return "unknown";
       }
       if (apply.job_id === jobId) {
         if (apply.state === "succeeded") {
-          return;
+          return "succeeded";
         }
         if (apply.state === "failed") {
           throw new Error(apply.error || "Apply failed");

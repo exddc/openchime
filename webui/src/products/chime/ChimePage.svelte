@@ -513,11 +513,16 @@
 
       applyFailed = true;
       phase = "apply";
-      await waitForApplyCompletion(apply.job_id, {
+      const outcome = await waitForApplyCompletion(apply.job_id, {
         signal: applyAbort?.signal,
       });
       applyFailed = false;
-      setMessage("Saved and applied.", false);
+      setMessage(
+        outcome === "succeeded"
+          ? "Saved and applied."
+          : "Saved. Apply status unknown, reload to confirm.",
+        false,
+      );
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
         return;

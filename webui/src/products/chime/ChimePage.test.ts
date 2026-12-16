@@ -503,6 +503,74 @@ describe("ChimePage", () => {
     unmount(app);
   });
 
+  test("reports an unknown apply outcome when webd resets apply status", async () => {
+    let saved = false;
+    const messages: Array<{ text: string; isError: boolean }> = [];
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/v1/config/core") && method === "POST") {
+        saved = true;
+        return jsonResponse({
+          ...baseCoreConfig({ mqtt_host: "new-broker.local" }),
+          apply: { job_id: 4, state: "running" },
+        });
+      }
+      if (url.includes("/api/v1/config/core")) {
+        return jsonResponse(
+          saved
+            ? {
+                ...baseCoreConfig({ mqtt_host: "new-broker.local" }),
+                apply: { job_id: 0, state: "idle" },
+              }
+            : baseCoreConfig(),
+        );
+      }
+      if (url.includes("/api/v1/mqtt/topics")) {
+        return jsonResponse({ topics: [] });
+      }
+      if (url.includes("/api/v1/ring/sounds")) {
+        return jsonResponse({ sounds: [], selected_sound: "" });
+      }
+      return jsonResponse({ error: `unexpected ${url}` }, 404);
+    };
+
+    const target = document.createElement("div");
+    document.body.append(target);
+    const app = mount(ChimePage, {
+      target,
+      intro: false,
+      props: {
+        messageText: "",
+        messageIsError: false,
+        setMessage: (text: string, isError = false) => {
+          messages.push({ text, isError });
+        },
+        onLoadFailed: () => {},
+      },
+    });
+
+    const hostInput = await waitFor(() => {
+      const el = target.querySelector("#mqtt_host") as HTMLInputElement;
+      return el && !el.disabled ? el : null;
+    });
+    setInputValue(hostInput, "new-broker.local");
+    requireButton(target, "Save & Apply").click();
+    flushSync();
+
+    await waitFor(() => messages.length > 1);
+    expect(messages.at(-1)).toEqual({
+      text: "Saved. Apply status unknown, reload to confirm.",
+      isError: false,
+    });
+    expect(messages.some((entry) => entry.text === "Saved and applied.")).toBe(
+      false,
+    );
+    expect(buttonByLabel(target, "Retry Apply")).toBeUndefined();
+
+    unmount(app);
+  });
+
   test("focuses and scrolls to the first invalid field when validation fails", async () => {
     let saveCalls = 0;
     globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
