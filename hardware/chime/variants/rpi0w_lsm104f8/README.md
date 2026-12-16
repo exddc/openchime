@@ -13,6 +13,17 @@ The official Raspberry Pi 12.5 W supply (5.1 V, 2.5 A) feeds the Pi through PWR_
 
 C1 and C2 sit across U1 VIN and GND and buffer speaker transients on the shared rail.
 
+### Power budget
+
+Values below are datasheet and calculated planning inputs at 5.1 V, not bench-measured peaks.
+
+| Rail / load | Typical | Peak allocation | Notes |
+| --- | --- | --- | --- |
+| 5 V: Pi Zero W | 0.15 A | 0.50 A | Bare-board active with Wi-Fi; peak covers Wi-Fi TX and CPU bursts |
+| 5 V: U1 + SP1 (8 Ω) | 0.23 A | 0.65 A | ~1.03 W at default `volume_ring` 80 (~88% Class-D efficiency); peak covers 1.4–1.6 W transients buffered by C1/C2 |
+| 3.3 V: I2S logic, bench UART | < 0.01 A | 0.02 A | Supplied from Pi onboard regulator (included in 5 V input budget) |
+| **Total 5 V demand** | **~0.39 A (~2.0 W)** | **~1.17 A (~6.0 W)** | PSU1 rated 5.1 V / 2.5 A (12.5 W); > 1.3 A headroom |
+
 ## J8 interface
 
 J8 uses physical pin numbers; BCM is the Broadcom GPIO number. Pin 1 is nearest microSD on the inner row, marked by a square pad underneath.
@@ -44,8 +55,10 @@ dtoverlay=max98357a,no-sdmode
 
 | Device | Required configuration |
 | --- | --- |
-| U1, Adafruit MAX98357A 3006 | VIN to SD selects left playback; GAIN open selects 9 dB; C1 and C2 at VIN |
+| U1, Adafruit MAX98357A 3006 | SD open selects (L+R)/2 mono mix; GAIN open selects 9 dB; C1 and C2 at VIN |
 | SP1, EKULIT LSM-104F/SQ | 8 Ω ±15%, 3 W nominal; twisted speaker pair, maximum 100 mm |
+
+Leave `SD` unconnected on U1. The Adafruit 3006 breakout includes an onboard 1 MΩ pull-up from `VIN` to `SD`, which forms a divider with the MAX98357A's internal 100 kΩ pull-down (`V_SD ≈ 0.464 V` at `5.1 V`). That sits in the center of the datasheet's `0.16–0.77 V` `(L+R)/2` mono-mix window so stereo WAV files preserve both channels. Do not strap `VIN` directly to `SD`: `V_SD > 1.4 V` forces Left-channel-only playback, which drops the Right channel on stereo WAVs.
 
 SPK+ and SPK- are bridge outputs; neither speaker terminal connects to ground. Route the speaker pair away from the I2S leads ([amplifier pinouts](https://learn.adafruit.com/adafruit-max98357-i2s-class-d-mono-amp/pinouts)).
 
@@ -80,17 +93,17 @@ Housing: [Body.step](../../cad/fusion/exports/Body.step), 110 × 110 × 47 mm, a
 
 | Part | Constraint |
 | --- | --- |
-| [Pi Zero W](https://www.raspberrypi.com/products/raspberry-pi-zero-w/) | 65 × 30 mm; PWR_IN reachable with the cover on |
+| [Pi Zero W](https://www.raspberrypi.com/products/raspberry-pi-zero-w/) | 65 × 30 mm; Ø2.75 mm (M2.5 nominal) mounting holes on M2 bosses in `Body.step` (use M2 × 4 mm pan-head screws with M2 nylon washers); PWR_IN reachable with the cover on |
 | [MAX98357A 3006](https://www.adafruit.com/product/3006) | 19.4 × 17.8 × 3 mm; within 100 mm cable route of the speaker; C1 fixed against vibration |
 | SP1 | Four M4 × 5 mm screws |
 
 ## Assembly
 
-1. Solder the VIN–SD strap on U1. Leave GAIN open.
-2. Solder C1 and C2 across U1 VIN and GND. C1 negative lead to GND.
-3. Solder the J8 loom per the J8 table. No friction-fit housings on J8.
+1. Leave SD and GAIN open on U1 (SD open gives (L+R)/2 mono mix; GAIN open gives 9 dB).
+2. Solder C1 and C2 across U1 VIN and GND. C1 negative lead to GND. Insulate exposed leads with heat-shrink.
+3. Solder the J8 loom per the J8 table and insulate each joint with heat-shrink. No friction-fit housings on J8.
 4. Twist the speaker pair and connect U1 + to speaker + and U1 − to speaker −.
-5. Fix the Pi with four M2 × 4 mm screws and the speaker with four M4 × 5 mm screws.
+5. Fix the Pi with four M2 × 4 mm pan-head screws and M2 nylon washers (Pi mounting holes are Ø2.75 mm / M2.5 nominal over the body's M2 bosses), and fix the speaker with four M4 × 5 mm screws.
 6. Press the front cover onto the body.
 
 ## Datasheets

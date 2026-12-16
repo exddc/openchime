@@ -209,7 +209,7 @@ Chime (`board/raspberrypi0w/rootfs_overlay`):
 | `etc/init.d/S32config-migrate` | Rewrites `/etc/chime.conf` to the current schema before daemons start |
 | `etc/init.d/S99chime` | Chime application with auto-restart and log rotation |
 | `etc/init.d/S99otaconfirm` | Confirms pending OTA update when `chime` + `chime-webd` are healthy |
-| `etc/inittab` | Getty on ttyS0 for serial console |
+| `etc/inittab` | Getty on `ttyAMA0` for serial console |
 
 ### Build configuration
 | File | Purpose |
@@ -231,7 +231,8 @@ Chime (`board/raspberrypi0w/rootfs_overlay`):
 ## Critical Details
 
 ### Serial Console
-- Pi Zero W uses **ttyS0** (mini UART) when `enable_uart=1`
+- Pi Zero W (Chime) uses **ttyAMA0** (PL011) when `enable_uart=1` and `dtoverlay=disable-bt`
+- Pi Zero 2 W (Ring) uses **ttyS0** (mini-UART) because Bluetooth stays on the PL011 (`dtparam=krnbt=on`)
 - Baud rate: **115200**
 - Getty configured in `/etc/inittab`
 
@@ -317,7 +318,7 @@ Do NOT include `ctrl_interface_group` - causes parse error.
 ### No serial output
 - Verify wiring: GPIO14(TX)->FTDI RX, GPIO15(RX)->FTDI TX, GND->GND
 - Check `enable_uart=1` in config.txt
-- Check `/etc/inittab` has getty on ttyS0
+- Check `/etc/inittab` has getty on `ttyAMA0` (Chime) or `ttyS0` (Ring)
 
 ### WiFi not working
 ```bash
@@ -398,7 +399,7 @@ The build output goes to `buildroot/output/ring/` and to `output-ring/` in the D
 | Mutable state | `/data` only, through `/etc/persistent` bind mount and build-time symlinks | Config symlinks rewritten on rootfs at every boot; `/etc/dropbear` symlink set at build time |
 | Kernel modules | `kmod` with xz support; `mdev` loads drivers by modalias | `S30modules` decompresses modules on first boot |
 | Bluetooth | Enabled on the PL011 (`krnbt`), `bluetoothd`, `bluetoothctl`, `btmon` | Disabled |
-| Serial console | `ttyS0` (mini-UART), 115200 | `ttyS0`, 115200 |
+| Serial console | `ttyS0` (mini-UART), 115200 | `ttyAMA0` (PL011), 115200 |
 | Watchdog | BusyBox `watchdog` services `/dev/watchdog` every 5 s | None |
 | Under-voltage | `S16powerlog` appends `rpi_volt` alarm changes to `/data/var/log/power.log` | None |
 

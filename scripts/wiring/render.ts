@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type {
   ElkEdgeSection,
   ElkExtendedEdge,
@@ -12,11 +12,11 @@ import { parse } from "yaml";
 // elkjs mistakes Bun's global `self` for a Web Worker scope and skips its CommonJS export.
 Reflect.deleteProperty(globalThis, "self");
 
-type Side = "WEST" | "EAST";
-type Anchor = "start" | "middle" | "end";
-type PinRef = { connector: string; pin: string };
-type Wire = { id: string; from: PinRef; to: PinRef; label?: string };
-type Connector = {
+export type Side = "WEST" | "EAST";
+export type Anchor = "start" | "middle" | "end";
+export type PinRef = { connector: string; pin: string };
+export type Wire = { id: string; from: PinRef; to: PinRef; label?: string };
+export type Connector = {
   name: string;
   title: string[];
   notes: string;
@@ -24,8 +24,8 @@ type Connector = {
   labels: Map<string, string>;
   numbered: boolean;
 };
-type Model = { connectors: Map<string, Connector>; wires: Wire[] };
-type Part = {
+export type Model = { connectors: Map<string, Connector>; wires: Wire[] };
+export type Part = {
   boxWidth: number;
   boxHeight: number;
   west: string[];
@@ -33,9 +33,15 @@ type Part = {
   notes: string[];
 };
 type Placement = Map<string, { x: number; y: number }>;
-type Segment = { net: string; x1: number; y1: number; x2: number; y2: number };
+export type Segment = {
+  net: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+};
 type Rect = { x1: number; y1: number; x2: number; y2: number };
-type Attempt = {
+export type Attempt = {
   graph: ElkNode;
   segments: Segment[];
   score: number;
@@ -81,7 +87,7 @@ const GLYPH_WIDTHS = [
   500, 334, 260, 334, 584,
 ];
 
-function textWidth(text: string, size: number): number {
+export function textWidth(text: string, size: number): number {
   let units = 0;
   for (const char of text) {
     units += GLYPH_WIDTHS[char.charCodeAt(0) - 32] ?? 600;
@@ -89,7 +95,7 @@ function textWidth(text: string, size: number): number {
   return (units * size) / 1000;
 }
 
-function wrap(text: string, width: number, size: number): string[] {
+export function wrap(text: string, width: number, size: number): string[] {
   const lines: string[] = [];
   let line = "";
   for (const word of text.split(" ").filter(Boolean)) {
@@ -120,7 +126,7 @@ const pointsOf = (section: ElkEdgeSection): ElkPoint[] => [
   section.endPoint,
 ];
 
-function entry(item: unknown, path: string): [string, unknown[]] {
+export function entry(item: unknown, path: string): [string, unknown[]] {
   const entries = item && typeof item === "object" ? Object.entries(item) : [];
   if (entries.length !== 1) {
     throw new Error(`${path}: connection items map one designator to pins`);
@@ -129,23 +135,85 @@ function entry(item: unknown, path: string): [string, unknown[]] {
   return [name, Array.isArray(pins) ? pins : [pins]];
 }
 
-function load(path: string): Model {
-  const doc = parse(readFileSync(path, "utf8"));
-  const cables: Record<string, Record<string, unknown>> = doc.cables ?? {};
-  const specs = Object.entries<Record<string, unknown>>(doc.connectors ?? {});
+export function wireLabel(
+  path: string,
+  name: string,
+  cable: Record<string, unknown>,
+  value: unknown,
+): string {
+  const colors = ((cable?.colors as unknown[]) ?? []).map(String);
+  const wirelabels = ((cable?.wirelabels as unknown[]) ?? []).map(String);
+  const count = Number(
+    cable?.wirecount ?? Math.max(colors.length, wirelabels.length),
+  );
+  let index = -1;
+  if (typeof value === "number") {
+    index = Number.isInteger(value) ? value - 1 : -1;
+  } else {
+    const key = String(value);
+    index = wirelabels.indexOf(key);
+    if (index < 0 && /^[1-9]\d*$/.test(key.trim())) {
+      index = Number(key.trim()) - 1;
+    }
+  }
+  if (!Number.isInteger(index) || index < 0 || index >= count) {
+    throw new Error(`${path}: ${name} has no wire ${value}`);
+  }
+  return [name, colors[index]].filter(Boolean).join(" ");
+}
+
+export function parseModel(source: string, path = "<input>"): Model {
+  const doc = parse(source);
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    throw new Error(`${path}: expected a YAML mapping`);
+  }
+  const root = doc as Record<string, unknown>;
+  const rawCables = root.cables ?? {};
+  if (!rawCables || typeof rawCables !== "object" || Array.isArray(rawCables)) {
+    throw new Error(`${path}: cables must be a mapping`);
+  }
+  const cables: Record<string, Record<string, unknown>> = {};
+  for (const [name, rawSpec] of Object.entries(rawCables)) {
+    if (!rawSpec || typeof rawSpec !== "object" || Array.isArray(rawSpec)) {
+      throw new Error(`${path}: cable ${name} must be a mapping`);
+    }
+    cables[name] = rawSpec as Record<string, unknown>;
+  }
+
+  const rawConnectors = root.connectors ?? {};
+  if (
+    !rawConnectors ||
+    typeof rawConnectors !== "object" ||
+    Array.isArray(rawConnectors)
+  ) {
+    throw new Error(`${path}: connectors must be a mapping`);
+  }
+  const specs: [string, Record<string, unknown>][] = [];
+  for (const [name, rawSpec] of Object.entries(rawConnectors)) {
+    if (!rawSpec || typeof rawSpec !== "object" || Array.isArray(rawSpec)) {
+      throw new Error(`${path}: connector ${name} must be a mapping`);
+    }
+    specs.push([name, rawSpec as Record<string, unknown>]);
+  }
   const connectors = new Map<string, Connector>();
 
   for (const [name, spec] of specs) {
+    if (spec?.pins !== undefined && !Array.isArray(spec.pins)) {
+      throw new Error(`${path}: connector ${name} pins must be a list`);
+    }
+    if (spec?.pinlabels !== undefined && !Array.isArray(spec.pinlabels)) {
+      throw new Error(`${path}: connector ${name} pinlabels must be a list`);
+    }
     const declared =
-      (spec.pins as unknown[]) ??
-      Array.from({ length: Number(spec.pincount ?? 0) }, (_, i) => i + 1);
+      (spec?.pins as unknown[]) ??
+      Array.from({ length: Number(spec?.pincount ?? 0) }, (_, i) => i + 1);
     const pins = declared.map(String);
-    const pinlabels = ((spec.pinlabels as unknown[]) ?? []).map(String);
-    const kind = [spec.type, spec.subtype].filter(Boolean).join(", ");
+    const pinlabels = ((spec?.pinlabels as unknown[]) ?? []).map(String);
+    const kind = [spec?.type, spec?.subtype].filter(Boolean).join(", ");
     connectors.set(name, {
       name,
       title: [name, kind].filter(Boolean),
-      notes: String(spec.notes ?? "")
+      notes: String(spec?.notes ?? "")
         .replace(/\s+/g, " ")
         .trim(),
       pins,
@@ -170,26 +238,10 @@ function load(path: string): Model {
     return { connector: name, pin: byLabel[0] };
   };
 
-  const wireLabel = (name: string, value: unknown): string => {
-    const colors = ((cables[name].colors as unknown[]) ?? []).map(String);
-    const wirelabels = ((cables[name].wirelabels as unknown[]) ?? []).map(
-      String,
-    );
-    const count = Number(
-      cables[name].wirecount ?? Math.max(colors.length, wirelabels.length),
-    );
-    const index =
-      typeof value === "number" ? value - 1 : wirelabels.indexOf(String(value));
-    if (index < 0 || index >= count) {
-      throw new Error(`${path}: ${name} has no wire ${value}`);
-    }
-    return [name, colors[index]].filter(Boolean).join(" ");
-  };
-
   const wires: Wire[] = [];
   const add = (wire: Omit<Wire, "id">) =>
     wires.push({ id: `w${wires.length}`, ...wire });
-  for (const chain of doc.connections ?? []) {
+  for (const chain of (root.connections as unknown[]) ?? []) {
     const items = (chain as unknown[]).map((item) => entry(item, path));
     items.forEach(([name, pins], i) => {
       if (!(name in cables)) return;
@@ -205,19 +257,19 @@ function load(path: string): Model {
         add({
           from: pinRef(left[0], left[1][j]),
           to: pinRef(right[0], right[1][j]),
-          label: wireLabel(name, wire),
+          label: wireLabel(path, name, cables[name], wire),
         });
       });
     });
   }
   for (const [name, spec] of specs) {
-    for (const [a, b] of (spec.loops as unknown[][]) ?? []) {
+    for (const [a, b] of (spec?.loops as unknown[][]) ?? []) {
       add({ from: pinRef(name, a), to: pinRef(name, b) });
     }
   }
 
   for (const [name, spec] of specs) {
-    if (spec.hide_disconnected_pins !== true) continue;
+    if (spec?.hide_disconnected_pins !== true) continue;
     const connector = must(connectors, name);
     const used = new Set(
       wires
@@ -230,7 +282,11 @@ function load(path: string): Model {
   return { connectors, wires };
 }
 
-function assignSides({ connectors, wires }: Model): Map<string, Side> {
+export function load(path: string): Model {
+  return parseModel(readFileSync(path, "utf8"), path);
+}
+
+export function assignSides({ connectors, wires }: Model): Map<string, Side> {
   const side = new Map<string, Side>();
   const external = new Set<string>();
   const straps = wires.filter((w) => w.from.connector === w.to.connector);
@@ -281,7 +337,7 @@ function assignSides({ connectors, wires }: Model): Map<string, Side> {
   return side;
 }
 
-function partOf(c: Connector, side: Map<string, Side>): Part {
+export function partOf(c: Connector, side: Map<string, Side>): Part {
   const onSide = (s: Side) =>
     c.pins.filter((pin) => side.get(portId({ connector: c.name, pin })) === s);
   const west = onSide("WEST");
@@ -395,7 +451,7 @@ function buildGraph(
   };
 }
 
-function netsOf(model: Model): Map<string, string> {
+export function netsOf(model: Model): Map<string, string> {
   const parent = new Map<string, string>();
   const find = (key: string): string => {
     const up = parent.get(key) ?? key;
@@ -445,7 +501,7 @@ function directions(s: Segment, x: number, y: number): string[] {
   ];
 }
 
-function junctions(segments: Segment[]): ElkPoint[] {
+export function junctions(segments: Segment[]): ElkPoint[] {
   const seen = new Set<string>();
   const result: ElkPoint[] = [];
   for (const s of segments) {
@@ -580,7 +636,7 @@ const num = (v: number) => String(Math.round(v * 10) / 10);
 const xml = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-function wirePaths(segments: Segment[]): string[] {
+export function wirePaths(segments: Segment[]): string[] {
   type Line = {
     net: string;
     flat: boolean;
@@ -756,7 +812,7 @@ function svg(
   ].join("\n");
 }
 
-async function render(path: string): Promise<string> {
+export async function render(path: string): Promise<string> {
   const model = load(path);
   const side = assignSides(model);
   const parts = new Map(
@@ -824,19 +880,98 @@ async function render(path: string): Promise<string> {
   return svg(model, parts, best);
 }
 
-const inputs = process.argv.slice(2);
-if (inputs.length === 0) {
-  console.error("usage: bun scripts/wiring/render.ts <wiring.yml>...");
-  process.exit(2);
-}
-for (const input of inputs) {
-  if (!/\.ya?ml$/.test(input)) {
-    console.error(`${input}: expected a .yml or .yaml file`);
-    process.exit(2);
+export function parseArgs(argv: string[]): {
+  check: boolean;
+  inputs: string[];
+} {
+  let check = false;
+  const inputs: string[] = [];
+  for (const arg of argv) {
+    if (arg === "--check") {
+      check = true;
+    } else if (arg.startsWith("-")) {
+      throw new Error(`unknown option: ${arg}`);
+    } else {
+      inputs.push(arg);
+    }
   }
+  return { check, inputs };
 }
-for (const input of inputs) {
-  const output = input.replace(/\.ya?ml$/, ".svg");
-  writeFileSync(output, await render(input));
-  console.log(`wrote ${output}`);
+
+export function formatSvgDiff(
+  outputPath: string,
+  expected: string,
+  actual: string | null,
+): string {
+  if (actual === null) {
+    return `${outputPath}: missing generated SVG (expected ${expected.split("\n").length} lines)`;
+  }
+  const expLines = expected.split("\n");
+  const actLines = actual.split("\n");
+  const max = Math.max(expLines.length, actLines.length);
+  for (let i = 0; i < max; i++) {
+    if (expLines[i] !== actLines[i]) {
+      return [
+        `${outputPath}: out of date (first difference at line ${i + 1}, expected ${expLines.length} lines, actual ${actLines.length} lines)`,
+        `  - actual:   ${actLines[i] ?? "<EOF>"}`,
+        `  + expected: ${expLines[i] ?? "<EOF>"}`,
+      ].join("\n");
+    }
+  }
+  return `${outputPath}: content differs`;
+}
+
+export async function runCli(argv: string[]): Promise<number> {
+  let parsed: { check: boolean; inputs: string[] };
+  try {
+    parsed = parseArgs(argv);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    console.error(
+      "usage: bun scripts/wiring/render.ts [--check] <wiring.yml>...",
+    );
+    return 2;
+  }
+  const { check, inputs } = parsed;
+  if (inputs.length === 0) {
+    console.error(
+      "usage: bun scripts/wiring/render.ts [--check] <wiring.yml>...",
+    );
+    return 2;
+  }
+  for (const input of inputs) {
+    if (!/\.ya?ml$/.test(input)) {
+      console.error(`${input}: expected a .yml or .yaml file`);
+      return 2;
+    }
+  }
+  let stale = 0;
+  for (const input of inputs) {
+    const output = input.replace(/\.ya?ml$/, ".svg");
+    const rendered = await render(input);
+    if (check) {
+      const existing = existsSync(output) ? readFileSync(output, "utf8") : null;
+      if (existing !== rendered) {
+        console.error(formatSvgDiff(output, rendered, existing));
+        stale++;
+      } else {
+        console.log(`ok ${output}`);
+      }
+    } else {
+      writeFileSync(output, rendered);
+      console.log(`wrote ${output}`);
+    }
+  }
+  if (stale > 0) {
+    console.error(
+      `${stale} wiring SVG(s) out of date; regenerate with: bun scripts/wiring/render.ts <wiring.yml>...`,
+    );
+    return 1;
+  }
+  return 0;
+}
+
+if (import.meta.main) {
+  const code = await runCli(process.argv.slice(2));
+  if (code !== 0) process.exit(code);
 }
