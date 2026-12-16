@@ -77,7 +77,7 @@ check_sync() {
         fail "unexpected calls:\ngot:\n$(cat "$CALLS_FILE")\nexpected:\n$(printf '%s\n' "$@")"
 }
 
-EXPECTED_TIMEOUT=10
+EXPECTED_TIMEOUT=15
 FORCE_TIMEOUT=0
 NTP_KIND=full
 NTP_RESULT=0
@@ -103,6 +103,7 @@ NTP_KIND=full
 FORCE_TIMEOUT=1
 check_sync 1 'timeout ntpd' 'timeout busybox'
 
+EXPECTED_TIMEOUT=10
 FORCE_TIMEOUT=0
 WGET_RESULT=0
 : > "$CALLS_FILE"

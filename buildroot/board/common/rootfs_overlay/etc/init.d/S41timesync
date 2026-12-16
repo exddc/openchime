@@ -8,7 +8,7 @@ CONFIG_FILE="${CONFIG_FILE:-/etc/chime.conf}"
 PIDFILE="${PIDFILE:-/var/run/chime_timesync.pid}"
 LOGFILE="${LOGFILE:-/var/log/chime.log}"
 TIMESYNC_DEFAULTS_FILE="${TIMESYNC_DEFAULTS_FILE:-/etc/default/timesync}"
-TIMESYNC_NTP_TIMEOUT="${TIMESYNC_NTP_TIMEOUT:-10}"
+TIMESYNC_NTP_TIMEOUT="${TIMESYNC_NTP_TIMEOUT:-15}"
 TIMESYNC_HTTP_TIMEOUT="${TIMESYNC_HTTP_TIMEOUT:-10}"
 
 # shellcheck source=/dev/null
