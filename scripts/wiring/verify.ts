@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse } from "yaml";
 import { entry, parseModel } from "./render.ts";
@@ -582,11 +582,14 @@ export function verifyRepository(repoRoot: string): string[] {
   const errors: string[] = [];
 
   const chimeWiringPath = "hardware/chime/wiring.yml";
-  const ringWiringPaths = [
-    "hardware/ring/wiring-power.yml",
-    "hardware/ring/wiring-audio.yml",
-    "hardware/ring/wiring-io.yml",
-  ];
+  const ringIoPath = "hardware/ring/wiring-io.yml";
+  const ringWiringPaths = readdirSync(resolve(repoRoot, "hardware/ring"))
+    .filter((name) => /^wiring-.*\.ya?ml$/.test(name))
+    .sort()
+    .map((name) => `hardware/ring/${name}`);
+  if (!ringWiringPaths.includes(ringIoPath)) {
+    errors.push(`${ringIoPath}: missing (required GPIO source for Ring)`);
+  }
 
   const chimeWiring = read(chimeWiringPath);
   const chimeResult = verifyWiringYaml(chimeWiring, chimeWiringPath);
@@ -596,7 +599,7 @@ export function verifyRepository(repoRoot: string): string[] {
   let ringWiringIo = "";
   for (const rel of ringWiringPaths) {
     const content = read(rel);
-    if (rel === "hardware/ring/wiring-io.yml") ringWiringIo = content;
+    if (rel === ringIoPath) ringWiringIo = content;
     const res = verifyWiringYaml(content, rel);
     errors.push(...res.errors);
     ringJ8Usages.push(...res.j8Pins);
