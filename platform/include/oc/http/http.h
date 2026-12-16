@@ -42,10 +42,12 @@ struct HttpParseResult {
 };
 
 using HttpReadFn = std::function<int(char *buffer, std::size_t length)>;
+using HttpHeadersParsedFn = std::function<void(std::size_t content_length)>;
 
 bool IsSupportedHttpMethod(std::string_view method);
 HttpParseResult ParseHttpRequest(std::string_view raw);
-bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *error);
+bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *error,
+                     const HttpHeadersParsedFn &on_headers = {});
 std::string FormatHttpResponse(const HttpResponse &response);
 std::string RequestHeader(const HttpRequest &request, std::string_view name);
 
