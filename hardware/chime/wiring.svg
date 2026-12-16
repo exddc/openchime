@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="936.7" height="261.6" viewBox="-8 -5.6 936.7 261.6" font-family="Arial, Helvetica, sans-serif">
-<rect x="-8" y="-5.6" width="936.7" height="261.6" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="883.6" height="261.6" viewBox="-8 -5.6 883.6 261.6" font-family="Arial, Helvetica, sans-serif">
+<rect x="-8" y="-5.6" width="883.6" height="261.6" fill="#ffffff"/>
 <g fill="none" stroke="#008700" stroke-width="1.2" stroke-linecap="square">
-<path d="M139.7 61H393.8M363.8 61V101M363.8 101H393.8"/>
-<path d="M139.7 81H393.8"/>
-<path d="M139.7 101H294.8M294.8 101V161M294.8 161H393.8"/>
-<path d="M139.7 121H284.8M284.8 121V181M284.8 181H393.8"/>
-<path d="M139.7 141H393.8"/>
-<path d="M533.8 61H724.8"/>
-<path d="M533.8 81H724.8"/>
+<path d="M139.7 61H349.5"/>
+<path d="M139.7 81H349.5"/>
+<path d="M139.7 101H294.8M294.8 101V161M294.8 161H349.5"/>
+<path d="M139.7 121H284.8M284.8 121V181M284.8 181H349.5"/>
+<path d="M139.7 141H349.5"/>
+<path d="M489.5 61H671.7"/>
+<path d="M489.5 81H671.7"/>
 </g>
 <g stroke="#870000">
 <line x1="139.7" y1="61" x2="119.7" y2="61"/>
@@ -15,25 +15,24 @@
 <line x1="139.7" y1="101" x2="119.7" y2="101"/>
 <line x1="139.7" y1="121" x2="119.7" y2="121"/>
 <line x1="139.7" y1="141" x2="119.7" y2="141"/>
-<line x1="393.8" y1="61" x2="413.8" y2="61"/>
-<line x1="393.8" y1="81" x2="413.8" y2="81"/>
-<line x1="393.8" y1="101" x2="413.8" y2="101"/>
-<line x1="393.8" y1="121" x2="413.8" y2="121"/>
-<line x1="393.8" y1="141" x2="413.8" y2="141"/>
-<line x1="393.8" y1="161" x2="413.8" y2="161"/>
-<line x1="393.8" y1="181" x2="413.8" y2="181"/>
-<line x1="533.8" y1="61" x2="513.8" y2="61"/>
-<line x1="533.8" y1="81" x2="513.8" y2="81"/>
-<line x1="724.8" y1="61" x2="744.8" y2="61"/>
-<line x1="724.8" y1="81" x2="744.8" y2="81"/>
+<line x1="349.5" y1="61" x2="369.5" y2="61"/>
+<line x1="349.5" y1="81" x2="369.5" y2="81"/>
+<line x1="349.5" y1="101" x2="369.5" y2="101"/>
+<line x1="349.5" y1="121" x2="369.5" y2="121"/>
+<line x1="349.5" y1="141" x2="369.5" y2="141"/>
+<line x1="349.5" y1="161" x2="369.5" y2="161"/>
+<line x1="349.5" y1="181" x2="369.5" y2="181"/>
+<line x1="489.5" y1="61" x2="469.5" y2="61"/>
+<line x1="489.5" y1="81" x2="469.5" y2="81"/>
+<line x1="671.7" y1="61" x2="691.7" y2="61"/>
+<line x1="671.7" y1="81" x2="691.7" y2="81"/>
 </g>
 <g fill="#ffffff" stroke="#333333">
 <rect x="39.7" y="46" width="80" height="110"/>
-<rect x="413.8" y="46" width="100" height="150"/>
-<rect x="744.8" y="46" width="60" height="50"/>
+<rect x="369.5" y="46" width="100" height="150"/>
+<rect x="691.7" y="46" width="60" height="50"/>
 </g>
 <g fill="#cc0000">
-<circle cx="363.8" cy="61" r="3"/>
 </g>
 <text x="129.7" y="58" font-size="10" fill="#870000" text-anchor="middle">4</text>
 <text x="113.7" y="65" font-size="11" text-anchor="end">5V_AMP</text>
@@ -49,31 +48,30 @@
 <text x="79.7" y="39" font-size="12" fill="#000084" text-anchor="middle">Raspberry Pi GPIO, male</text>
 <text x="39.7" y="170" font-size="10" fill="#555555">Zero W physical pins. Pin 1 is nearest the microSD</text>
 <text x="39.7" y="182" font-size="10" fill="#555555">slot, inner row (square pad on the underside).</text>
-<text x="419.8" y="65" font-size="11">VIN</text>
-<text x="419.8" y="85" font-size="11">GND</text>
-<text x="419.8" y="105" font-size="11">SD</text>
-<text x="419.8" y="125" font-size="11">GAIN</text>
-<text x="419.8" y="145" font-size="11">DIN</text>
-<text x="419.8" y="165" font-size="11">BCLK</text>
-<text x="419.8" y="185" font-size="11">LRC</text>
-<text x="507.8" y="65" font-size="11" text-anchor="end">SPK+</text>
-<text x="507.8" y="85" font-size="11" text-anchor="end">SPK-</text>
-<text x="463.8" y="24" font-size="12" fill="#000084" text-anchor="middle">U1</text>
-<text x="463.8" y="39" font-size="12" fill="#000084" text-anchor="middle">MAX98357A</text>
-<text x="413.8" y="210" font-size="10" fill="#555555">Adafruit 3006. VIN-SD: left; GAIN open: 9 dB. C1 470</text>
-<text x="413.8" y="222" font-size="10" fill="#555555">uF and C2 100 nF at VIN/GND. Neither SPK terminal</text>
-<text x="413.8" y="234" font-size="10" fill="#555555">is ground.</text>
-<text x="750.8" y="65" font-size="11">SPK+</text>
-<text x="750.8" y="85" font-size="11">SPK-</text>
-<text x="774.8" y="24" font-size="12" fill="#000084" text-anchor="middle">SP1</text>
-<text x="774.8" y="39" font-size="12" fill="#000084" text-anchor="middle">Speaker</text>
-<text x="744.8" y="110" font-size="10" fill="#555555">EKULIT LSM-104F/SQ, 8 ohm / 3 W.</text>
-<text x="358.8" y="58" font-size="10" fill="#000084" text-anchor="end">W1 RD</text>
-<text x="360.8" y="78" font-size="10" fill="#000084" text-anchor="end">W1 BK</text>
-<text x="390.8" y="158" font-size="10" fill="#000084" text-anchor="end">W2 YE</text>
-<text x="390.8" y="178" font-size="10" fill="#000084" text-anchor="end">W2 GN</text>
-<text x="390.8" y="138" font-size="10" fill="#000084" text-anchor="end">W2 BU</text>
-<text x="721.8" y="58" font-size="10" fill="#000084" text-anchor="end">W3 RD</text>
-<text x="721.8" y="78" font-size="10" fill="#000084" text-anchor="end">W3 BK</text>
-<text x="360.8" y="104.5" font-size="10" fill="#000084" text-anchor="end">W4 RD</text>
+<text x="375.5" y="65" font-size="11">VIN</text>
+<text x="375.5" y="85" font-size="11">GND</text>
+<text x="375.5" y="105" font-size="11">SD</text>
+<text x="375.5" y="125" font-size="11">GAIN</text>
+<text x="375.5" y="145" font-size="11">DIN</text>
+<text x="375.5" y="165" font-size="11">BCLK</text>
+<text x="375.5" y="185" font-size="11">LRC</text>
+<text x="463.5" y="65" font-size="11" text-anchor="end">SPK+</text>
+<text x="463.5" y="85" font-size="11" text-anchor="end">SPK-</text>
+<text x="419.5" y="24" font-size="12" fill="#000084" text-anchor="middle">U1</text>
+<text x="419.5" y="39" font-size="12" fill="#000084" text-anchor="middle">MAX98357A</text>
+<text x="369.5" y="210" font-size="10" fill="#555555">Adafruit 3006. SD open: (L+R)/2 mono mix; GAIN</text>
+<text x="369.5" y="222" font-size="10" fill="#555555">open: 9 dB. C1 470 uF and C2 100 nF at VIN/GND.</text>
+<text x="369.5" y="234" font-size="10" fill="#555555">Neither SPK terminal is ground.</text>
+<text x="697.7" y="65" font-size="11">SPK+</text>
+<text x="697.7" y="85" font-size="11">SPK-</text>
+<text x="721.7" y="24" font-size="12" fill="#000084" text-anchor="middle">SP1</text>
+<text x="721.7" y="39" font-size="12" fill="#000084" text-anchor="middle">Speaker</text>
+<text x="691.7" y="110" font-size="10" fill="#555555">EKULIT LSM-104F/SQ, 8 ohm / 3 W.</text>
+<text x="346.5" y="58" font-size="10" fill="#000084" text-anchor="end">W1 RD</text>
+<text x="346.5" y="78" font-size="10" fill="#000084" text-anchor="end">W1 BK</text>
+<text x="346.5" y="158" font-size="10" fill="#000084" text-anchor="end">W2 YE</text>
+<text x="346.5" y="178" font-size="10" fill="#000084" text-anchor="end">W2 GN</text>
+<text x="346.5" y="138" font-size="10" fill="#000084" text-anchor="end">W2 BU</text>
+<text x="668.7" y="58" font-size="10" fill="#000084" text-anchor="end">W3 RD</text>
+<text x="668.7" y="78" font-size="10" fill="#000084" text-anchor="end">W3 BK</text>
 </svg>

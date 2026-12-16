@@ -3,7 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-POST_BUILD="$PROJECT_DIR/buildroot/board/raspberrypi0w/post_build.sh"
+BOARD_DIR="$PROJECT_DIR/buildroot/board/raspberrypi0w"
+POST_BUILD="$BOARD_DIR/post_build.sh"
 
 fail() {
     echo "[test-chime-post-build] ERROR: $*" >&2
@@ -36,8 +37,27 @@ seed_target() {
     done
 }
 
+check_board_uart_invariant() {
+    local config="$BOARD_DIR/config.txt"
+    local cmdline="$BOARD_DIR/cmdline.txt"
+    local inittab="$BOARD_DIR/rootfs_overlay/etc/inittab"
+
+    grep -Eq '^[[:space:]]*enable_uart=1([[:space:]]*#.*)?$' "$config" || \
+        fail "config.txt must set enable_uart=1"
+    grep -Eq '^[[:space:]]*dtoverlay=disable-bt([[:space:]]*#.*)?$' "$config" || \
+        fail "config.txt must set dtoverlay=disable-bt so PL011 maps to serial0"
+    grep -Fq 'console=serial0,115200' "$cmdline" || \
+        fail "cmdline.txt must set console=serial0,115200"
+    grep -Eq '^::respawn:/sbin/getty[[:space:]]+-L[[:space:]]+ttyAMA0[[:space:]]+115200([[:space:]]|$)' "$inittab" || \
+        fail "inittab must start getty on ttyAMA0 when dtoverlay=disable-bt is set"
+    if grep -Eq '^[^#]*(^|[^[:alnum:]_])ttyS0($|[^[:alnum:]_])' "$inittab"; then
+        fail "inittab must not configure ttyS0 when dtoverlay=disable-bt disables mini-UART"
+    fi
+}
+
 main() {
     local tmp target output
+    check_board_uart_invariant
     tmp="$(mktemp -d)"
     trap 'rm -rf "${tmp:-}"' EXIT
     target="$tmp/target"
@@ -46,7 +66,7 @@ main() {
     if output="$(bash "$POST_BUILD" "$target" 2>&1)"; then
         fail "post_build.sh succeeded without baked web UI"
     fi
-    printf '%s\n' "$output" | grep -Fq "web UI dist directory is missing" || \
+    grep -Fq "web UI dist directory is missing" <<< "$output" || \
         fail "post_build.sh did not fail on missing UI dist: $output"
 
     mkdir -p "$target/usr/local/share/chime-web-ui/dist/assets"

@@ -1,10 +1,10 @@
 import type { AuthStatusResponse } from "./api";
 
-export type AppScreen = "loading" | "pair" | "login" | "app";
+export type AppScreen = "loading" | "error" | "pair" | "login" | "app";
 
 export function screenFromAuthStatus(
   data: AuthStatusResponse,
-): Exclude<AppScreen, "loading"> {
+): Exclude<AppScreen, "loading" | "error"> {
   if (!data.paired) {
     return "pair";
   }

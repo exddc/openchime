@@ -21,7 +21,7 @@ connectors:
     type: MAX98357A
     ignore_in_bom: true
     notes: |
-      Adafruit 3006. VIN-SD: left; GAIN open: 9 dB.
+      Adafruit 3006. SD open: (L+R)/2 mono mix; GAIN open: 9 dB.
       C1 470 uF and C2 100 nF at VIN/GND. Neither SPK terminal is ground.
     pins: [VIN, GND, SD, GAIN, DIN, BCLK, LRC, SPK+, SPK-]
     hide_disconnected_pins: false
@@ -59,14 +59,6 @@ cables:
     wirelabels: [SPK+, SPK-]
     length: 0.1
 
-  W4:
-    category: bundle
-    type: Local strap
-    gauge: 26 AWG
-    colors: [RD]
-    wirelabels: [SD]
-    length: 0.02
-
 connections:
   -
     - J8: [4, 6]
@@ -80,7 +72,3 @@ connections:
     - U1: [SPK+, SPK-]
     - W3: [1, 2]
     - SP1: [SPK+, SPK-]
-  -
-    - U1: [VIN]
-    - W4: [1]
-    - U1: [SD]

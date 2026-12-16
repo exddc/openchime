@@ -7,6 +7,20 @@ type AuthErrorHandler = (kind: SessionLoss) => void;
 let authErrorHandler: AuthErrorHandler | undefined;
 
 const API_BASE = "";
+const DEFAULT_MAX_TRANSIENT_POLL_ERRORS = 20;
+
+const ERROR_CODE_MESSAGES: Record<string, string> = {
+  invalid_credentials:
+    "Invalid credentials. Check your code or password and try again.",
+  rate_limited: "Too many attempts. Wait a moment and try again.",
+  pairing_closed:
+    "This device is already paired. Sign in with the admin password.",
+  unauthorized: "Your session expired. Sign in again.",
+  csrf_failed: "Session verification failed. Sign in again.",
+  auth_unavailable:
+    "Authentication service is temporarily unavailable. Try again shortly.",
+  unpaired: "This device needs to be paired before continuing.",
+};
 
 export class ApiError extends Error {
   readonly status: number;
@@ -94,9 +108,12 @@ export type SystemVersionResponse = {
   message?: string;
 };
 
+export type ApplyOutcome = "succeeded" | "unknown";
+
 export type ApplyPollOptions = {
   timeoutMs?: number;
   pollMs?: number;
+  maxTransientErrors?: number;
   signal?: AbortSignal;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   now?: () => number;
@@ -109,13 +126,22 @@ type ErrorBody = {
 };
 
 export function setAuthErrorHandler(
-  handler: AuthErrorHandler | undefined,
+  handler: AuthErrorHandler | null | undefined,
 ): void {
-  authErrorHandler = handler;
+  authErrorHandler = handler ?? undefined;
 }
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export function formatApiErrorCode(
+  code: string | undefined,
+): string | undefined {
+  if (!code) {
+    return undefined;
+  }
+  return ERROR_CODE_MESSAGES[code];
 }
 
 export function parseTopicList(csv: string): string[] {
@@ -142,7 +168,12 @@ export function readCookie(name: string): string {
   for (const part of parts) {
     const trimmed = part.trim();
     if (trimmed.startsWith(`${name}=`)) {
-      return decodeURIComponent(trimmed.slice(name.length + 1));
+      const raw = trimmed.slice(name.length + 1);
+      try {
+        return decodeURIComponent(raw);
+      } catch {
+        return raw;
+      }
     }
   }
   return "";
@@ -160,6 +191,10 @@ function notifyAuthError(error: string | undefined): void {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+function isClientHttpError(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500;
 }
 
 function abortError(signal?: AbortSignal): Error {
@@ -263,7 +298,10 @@ async function request<T>(
       throw new ApiError(details, response.status, data.error);
     }
     throw new ApiError(
-      data.message ?? data.error ?? fallbackError,
+      data.message ??
+        formatApiErrorCode(data.error) ??
+        data.error ??
+        fallbackError,
       response.status,
       data.error,
     );
@@ -344,9 +382,11 @@ export async function saveCoreConfig(
 export async function waitForApplyCompletion(
   jobId: number,
   options: ApplyPollOptions = {},
-): Promise<void> {
+): Promise<ApplyOutcome> {
   const timeoutMs = options.timeoutMs ?? 90_000;
   const pollMs = options.pollMs ?? 800;
+  const maxTransientErrors =
+    options.maxTransientErrors ?? DEFAULT_MAX_TRANSIENT_POLL_ERRORS;
   const sleepFn = options.sleep ?? sleep;
   const now = options.now ?? Date.now;
   const startedAt = now();
@@ -357,23 +397,29 @@ export async function waitForApplyCompletion(
     let apply: ApplyStatus | undefined;
     try {
       apply = (await getCoreConfig({ signal: options.signal })).apply;
+      transientErrors = 0;
     } catch (error) {
-      if (isAbortError(error)) {
+      if (isAbortError(error) || isClientHttpError(error)) {
         throw error;
       }
       transientErrors += 1;
-      if (transientErrors >= 5) {
+      if (transientErrors >= maxTransientErrors) {
         throw error;
       }
       await sleepFn(pollMs, options.signal);
       continue;
     }
-    if (apply && apply.job_id === jobId) {
-      if (apply.state === "succeeded") {
-        return;
+    if (apply) {
+      if (apply.job_id === 0 || apply.job_id > jobId) {
+        return "unknown";
       }
-      if (apply.state === "failed") {
-        throw new Error(apply.error || "Apply failed");
+      if (apply.job_id === jobId) {
+        if (apply.state === "succeeded") {
+          return "succeeded";
+        }
+        if (apply.state === "failed") {
+          throw new Error(apply.error || "Apply failed");
+        }
       }
     }
     await sleepFn(pollMs, options.signal);
@@ -426,7 +472,14 @@ export async function uploadRingSound(
   return request(
     `/api/v1/ring/sounds/${encodeURIComponent(name)}`,
     "Upload failed",
-    mergeInit({ method: "PUT", body }, init),
+    mergeInit(
+      {
+        method: "PUT",
+        headers: { "Content-Type": "audio/wav" },
+        body,
+      },
+      init,
+    ),
   );
 }
 

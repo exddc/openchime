@@ -12,8 +12,8 @@
 ::sysinit:/bin/hostname -F /etc/hostname
 ::sysinit:/etc/init.d/rcS
 
-# Serial console
-::respawn:/sbin/getty -L ttyS0 115200 vt100
+# Serial console (PL011; Bluetooth disabled by dtoverlay=disable-bt)
+::respawn:/sbin/getty -L ttyAMA0 115200 vt100
 
 # Restart the init process
 ::restart:/sbin/init

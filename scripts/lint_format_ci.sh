@@ -112,12 +112,12 @@ is_cxx_file() {
 is_webui_file() {
   local path="$1"
   case "$path" in
-    webui/*) ;;
+    webui/*|scripts/wiring/*) ;;
     *) return 1 ;;
   esac
 
   case "$path" in
-    webui/node_modules/*|webui/dist/*|webui/src/generated/*) return 1 ;;
+    webui/node_modules/*|webui/dist/*|webui/src/generated/*|scripts/wiring/node_modules/*) return 1 ;;
   esac
 
   case "$path" in
@@ -275,12 +275,21 @@ run_biome() {
 
   log "biome files: ${#files[@]}"
 
+  local biome_files=()
+  local file
+  for file in "${files[@]}"; do
+    case "$file" in
+      webui/*) biome_files+=("${file#webui/}") ;;
+      *) biome_files+=("../$file") ;;
+    esac
+  done
+
   pushd "$PROJECT_DIR/webui" >/dev/null
   if [ "$FIX_FORMAT" = "1" ]; then
-    bunx --bun @biomejs/biome check --write --no-errors-on-unmatched "${files[@]/#webui\//}"
+    bunx --bun @biomejs/biome check --write --no-errors-on-unmatched "${biome_files[@]}"
     log "Applied biome formatting/lint fixes"
   else
-    bunx --bun @biomejs/biome check --no-errors-on-unmatched "${files[@]/#webui\//}"
+    bunx --bun @biomejs/biome check --no-errors-on-unmatched "${biome_files[@]}"
     log "biome check passed"
   fi
   popd >/dev/null
