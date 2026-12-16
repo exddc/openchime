@@ -58,7 +58,7 @@ dtoverlay=max98357a,no-sdmode
 | U1, Adafruit MAX98357A 3006 | SD open selects (L+R)/2 mono mix; GAIN open selects 9 dB; C1 and C2 at VIN |
 | SP1, EKULIT LSM-104F/SQ | 8 Ω ±15%, 3 W nominal; twisted speaker pair, maximum 100 mm |
 
-Leave `SD` unconnected on U1. The Adafruit 3006 breakout includes an onboard 1 MΩ pull-up from `VIN` to `SD`, which forms a divider with the MAX98357A's internal 100 kΩ pull-down (`V_SD ≈ 0.464 V` at `5.1 V`). That sits in the center of the datasheet's `0.16–0.77 V` `(L+R)/2` mono-mix window so stereo WAV files preserve both channels. Do not strap `VIN` directly to `SD`: `V_SD > 1.4 V` forces Left-channel-only playback (dropping the Right channel on stereo WAVs) and exposes `SD_MODE` to `VDD` transients.
+Leave `SD` unconnected on U1. The Adafruit 3006 breakout includes an onboard 1 MΩ pull-up from `VIN` to `SD`, which forms a divider with the MAX98357A's internal 100 kΩ pull-down (`V_SD ≈ 0.464 V` at `5.1 V`). That sits in the center of the datasheet's `0.16–0.77 V` `(L+R)/2` mono-mix window so stereo WAV files preserve both channels. Do not strap `VIN` directly to `SD`: `V_SD > 1.4 V` forces Left-channel-only playback, which drops the Right channel on stereo WAVs.
 
 SPK+ and SPK- are bridge outputs; neither speaker terminal connects to ground. Route the speaker pair away from the I2S leads ([amplifier pinouts](https://learn.adafruit.com/adafruit-max98357-i2s-class-d-mono-amp/pinouts)).
 
