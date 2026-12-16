@@ -549,17 +549,28 @@ TEST_SUITE("web_auth") {
         oversized_pw.body =
             std::string("{\"password\":\"") + std::string(chime::webd::kMaxPasswordBytes + 1, 'a') + "\"}";
 
-        const auto started = std::chrono::steady_clock::now();
+        oc::http::HttpRequest wrong_pw;
+        wrong_pw.method = "POST";
+        wrong_pw.path = "/api/v1/auth/login";
+        wrong_pw.body = R"({"password":"wrong-password"})";
+
+        const auto rejected_started = std::chrono::steady_clock::now();
         const auto empty_res = auth.HandleLogin(empty_pw);
         const auto oversized_res = auth.HandleLogin(oversized_pw);
-        const auto elapsed =
-            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+        const auto rejected_elapsed = std::chrono::steady_clock::now() - rejected_started;
+
+        const auto hashed_started = std::chrono::steady_clock::now();
+        const auto wrong_res = auth.HandleLogin(wrong_pw);
+        const auto hashed_elapsed = std::chrono::steady_clock::now() - hashed_started;
 
         CHECK(empty_res.status == 400);
         CHECK(RequireError(empty_res) == "validation_failed");
         CHECK(oversized_res.status == 400);
         CHECK(RequireError(oversized_res) == "validation_failed");
-        CHECK(elapsed < std::chrono::milliseconds(100));
+        REQUIRE(wrong_res.status == 401);
+        INFO("rejected_us=", std::chrono::duration_cast<std::chrono::microseconds>(rejected_elapsed).count(),
+             " hashed_us=", std::chrono::duration_cast<std::chrono::microseconds>(hashed_elapsed).count());
+        CHECK(rejected_elapsed * 2 < hashed_elapsed);
     }
 
     TEST_CASE("bootstrap pairing removes any stale pairing.code file") {
