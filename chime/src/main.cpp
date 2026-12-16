@@ -1,3 +1,4 @@
+#include <csignal>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -87,6 +88,9 @@ int main(int argc, char *argv[]) {
     oc::logging::StderrLogger logger;
     oc::runtime::SignalHandler signal_handler;
     signal_handler.Install();
+#if !defined(_WIN32)
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
 
     const std::string config_env = oc::util::GetEnv("CHIME_CONFIG");
     const std::string config_path = config_env.empty() ? kDefaultConfigPath : config_env;

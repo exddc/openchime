@@ -1,5 +1,8 @@
 #include "chime/wifi_monitor.h"
 
+#include <filesystem>
+#include <utility>
+
 #include "oc/util/filesystem.h"
 #include "oc/util/platform.h"
 
@@ -13,15 +16,17 @@ bool WifiStateChanged(const std::optional<WifiState> &before, const WifiState &a
            before->carrier != after.carrier;
 }
 
+LinuxWifiMonitor::LinuxWifiMonitor(std::string sysfs_net_root) : sysfs_net_root_(std::move(sysfs_net_root)) {}
+
 std::optional<WifiState> LinuxWifiMonitor::ReadState(const std::string &interface_name) const {
-    if (!oc::util::IsLinux()) {
+    if (sysfs_net_root_ == kDefaultSysfsNetRoot && !oc::util::IsLinux()) {
         return std::nullopt;
     }
 
     WifiState state;
-    const std::string base_path = "/sys/class/net/" + interface_name;
-    const std::string operstate_path = base_path + "/operstate";
-    const std::string carrier_path = base_path + "/carrier";
+    const std::filesystem::path base_path = std::filesystem::path(sysfs_net_root_) / interface_name;
+    const std::string operstate_path = (base_path / "operstate").string();
+    const std::string carrier_path = (base_path / "carrier").string();
 
     if (!oc::util::FileExists(operstate_path)) {
         state.interface_present = false;
