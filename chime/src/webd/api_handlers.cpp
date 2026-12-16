@@ -50,6 +50,8 @@ constexpr const char *kDefaultRingSoundName = "ring-default.wav";
 constexpr const char *kReleaseInfoPath = "/etc/openchime-release";
 constexpr const char *kAppVersionPath = "/etc/chime-app-version";
 constexpr mode_t kRingSoundFileMode = 0644;
+constexpr const char *kRingSoundCleanupHint =
+    "; delete unused sounds over SSH (see Ring sound storage in docs/reliability-runbook.md)";
 
 uint16_t ReadLe16(std::string_view data, std::size_t offset) {
     return static_cast<uint16_t>(static_cast<unsigned char>(data[offset])) |
@@ -574,7 +576,8 @@ HttpResponse WebApi::HandleUploadRingSound(const HttpRequest &request) {
         }
     }
     if (!IsValidPcmWav(request.body)) {
-        return JsonHttpError(415, "invalid_payload", "payload is not a valid PCM WAV file");
+        return JsonHttpError(415, "invalid_payload",
+                             "payload must be an uncompressed 8/16-bit PCM WAV file, mono or stereo");
     }
 
     const std::lock_guard<std::mutex> lock(sounds_mutex_);
@@ -610,11 +613,15 @@ HttpResponse WebApi::HandleUploadRingSound(const HttpRequest &request) {
                              "failed to inspect ring sounds directory: " + ec.message());
     }
     if (other_files + 1 > kMaxRingSoundFiles) {
-        return JsonHttpError(507, "storage_limit_exceeded", "maximum number of ring sounds reached");
+        return JsonHttpError(507, "storage_limit_exceeded",
+                             "maximum of " + std::to_string(kMaxRingSoundFiles) + " ring sounds reached" +
+                                 kRingSoundCleanupHint);
     }
     if (request.body.size() > kMaxRingSoundsTotalBytes ||
         other_bytes > static_cast<std::uint64_t>(kMaxRingSoundsTotalBytes - request.body.size())) {
-        return JsonHttpError(507, "storage_limit_exceeded", "ring sound storage quota exceeded");
+        return JsonHttpError(507, "storage_limit_exceeded",
+                             "ring sound storage quota of " + std::to_string(kMaxRingSoundsTotalBytes / (1024 * 1024)) +
+                                 " MiB exceeded" + kRingSoundCleanupHint);
     }
 
     const std::filesystem::path sound_path = std::filesystem::path(ring_sounds_dir_) / sound_name;

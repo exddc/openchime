@@ -97,6 +97,12 @@ std::string RequireError(const oc::http::HttpResponse &response) {
     return error;
 }
 
+std::string RequireMessage(const oc::http::HttpResponse &response) {
+    std::string message;
+    REQUIRE(RequireField(ParseBody(response), "message").AsString(&message));
+    return message;
+}
+
 } // namespace
 
 TEST_SUITE("web_api") {
@@ -260,9 +266,10 @@ TEST_SUITE("web_api") {
         CHECK(harness.api()
                   .Handle(harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", MakeWav(1, 1, 0, 16, 4)))
                   .status == 415);
-        CHECK(harness.api()
-                  .Handle(harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", MakeWav(1, 1, 8000, 24, 6)))
-                  .status == 415);
+        const auto twenty_four_bit = harness.api().Handle(
+            harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", MakeWav(1, 1, 8000, 24, 6)));
+        CHECK(twenty_four_bit.status == 415);
+        CHECK(RequireMessage(twenty_four_bit).find("8/16-bit PCM") != std::string::npos);
         std::string truncated = MinimalWav();
         truncated.pop_back();
         CHECK(harness.api().Handle(harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", truncated)).status ==
@@ -403,6 +410,7 @@ TEST_SUITE("web_api") {
             harness.api().Handle(harness.Request("PUT", "/api/v1/ring/sounds/ring-extra.wav", MinimalWav()));
         CHECK(too_many.status == 507);
         CHECK(RequireError(too_many) == "storage_limit_exceeded");
+        CHECK(RequireMessage(too_many).find("docs/reliability-runbook.md") != std::string::npos);
         CHECK_FALSE(std::filesystem::exists(sounds_dir / "ring-extra.wav"));
 
         WebHarness quota_harness;
@@ -422,6 +430,7 @@ TEST_SUITE("web_api") {
             quota_harness.api().Handle(quota_harness.Request("PUT", "/api/v1/ring/sounds/ring-over.wav", two_kib_wav));
         CHECK(over_bytes.status == 507);
         CHECK(RequireError(over_bytes) == "storage_limit_exceeded");
+        CHECK(RequireMessage(over_bytes).find("docs/reliability-runbook.md") != std::string::npos);
         CHECK_FALSE(std::filesystem::exists(quota_dir / "ring-over.wav"));
 
         const auto overwrite_large = quota_harness.api().Handle(

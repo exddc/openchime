@@ -118,6 +118,18 @@ reboot
 
 Do not delete `/data/var/lib/chime/` as a whole; that directory also holds observed topics and uploaded sounds.
 
+## Ring sound storage
+
+Uploaded ring sounds live in `/var/lib/chime/ring_sounds/` (persistent copy `/data/var/lib/chime/ring_sounds/`). The Ring image uses `/var/lib/ring/ring_sounds/`. `chime-webd` keeps at most 16 `ring-*.wav` files and 16 MiB in total there. An upload past either limit returns `507 storage_limit_exceeded`, and re-uploading an existing name still works. The web UI cannot delete sounds, so free space over SSH:
+
+```sh
+ls -l /var/lib/chime/ring_sounds/
+cat /var/lib/chime/ring_sounds/selected.txt
+rm /var/lib/chime/ring_sounds/ring-<unused>.wav
+```
+
+Keep `selected.txt`. Removing the selected sound does not change what rings, because playback uses the active copy at `/usr/local/share/chime/ring.wav`; the web UI then shows no selection until you activate a sound. No restart is needed. The next upload sees the freed space.
+
 ## Persistent config
 
 `/data` is `mmcblk0p4` (`/etc/fstab`). `S31persistent` copies factory files into `/data` when missing, bind-mounts `/data/etc` onto `/etc/persistent`, and installs symlinks so runtime paths see those files. `rename(2)` can then replace `chime.conf` atomically. File bind-mounts from older images are unmounted first. If `/data` is not mounted, it logs `FAIL (/data not mounted)` and changes nothing, so no state is written to the rootfs.

@@ -71,7 +71,11 @@ Number spellings are slightly looser than RFC 8259: `01` and `1.` parse as `1`. 
 | `platform/src/http/tls_server.cpp` | TLS listen, accept, `SSL_shutdown`, process shutdown |
 | `chime/src/webd/api_handlers.cpp` | Chime product endpoints |
 
-Supported methods are GET, POST, and PUT. Anything else returns 405. Request-line limit is 8192 bytes, header block 64 KiB, header count 100, body 2 MiB. JSON POST bodies on `/api/v1/config/core` and `/api/v1/ring/sounds/select` are rejected above 64 KiB; WAV upload still uses the 2 MiB HTTP cap. Any `Transfer-Encoding` header is rejected; this server does not decode transfer codings and will not accept `Transfer-Encoding` together with `Content-Length`. Paths with `..` or encoded `/`, `\`, or NUL are rejected at parse time. Static files also resolve `weakly_canonical` under the UI root, including `index.html` for `/` and SPA fallback.
+Supported methods are GET, POST, and PUT. Anything else returns 405. Request-line limit is 8192 bytes, header block 64 KiB, header count 100, body 2 MiB. JSON POST bodies on `/api/v1/config/core` and `/api/v1/ring/sounds/select` are rejected above 64 KiB; WAV upload still uses the 2 MiB HTTP cap.
+
+`PUT /api/v1/ring/sounds/<name>` accepts only uncompressed 8/16-bit PCM WAV (format 1), mono or stereo. Anything else, including 24-bit or float WAV, returns `415 invalid_payload`. The sounds directory holds at most 16 sounds and 16 MiB in total; re-uploading an existing name replaces it and does not count twice. An upload past either limit returns `507 storage_limit_exceeded`. There is no delete route; [Ring sound storage](reliability-runbook.md#ring-sound-storage) has the SSH steps.
+
+Any `Transfer-Encoding` header is rejected; this server does not decode transfer codings and will not accept `Transfer-Encoding` together with `Content-Length`. Paths with `..` or encoded `/`, `\`, or NUL are rejected at parse time. Static files also resolve `weakly_canonical` under the UI root, including `index.html` for `/` and SPA fallback.
 
 Exact routes beat prefixes. `POST /api/v1/system/version` is 405 because a GET exact route exists; `GET /api/v1/system/reboot` is 501 from the reserved prefix. The router matches exact path, then longest prefix, then fallback. It does not emit JSON; `WebApi` injects JSON 404/405 bodies.
 
