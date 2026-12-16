@@ -39,7 +39,20 @@ bool HasField(const oc::json::JsonValue &value, const std::string &key) {
 }
 
 std::string MinimalWav() {
-    return std::string("RIFF") + std::string("\x24\x00\x00\x00", 4) + "WAVE";
+    std::string wav;
+    wav.append("RIFF", 4);
+    wav.append("\x28\x00\x00\x00", 4);
+    wav.append("WAVE", 4);
+    wav.append("fmt ", 4);
+    wav.append("\x10\x00\x00\x00", 4);
+    wav.append("\x01\x00\x01\x00", 4);
+    wav.append("\x40\x1f\x00\x00", 4);
+    wav.append("\x80\x3e\x00\x00", 4);
+    wav.append("\x02\x00\x10\x00", 4);
+    wav.append("data", 4);
+    wav.append("\x04\x00\x00\x00", 4);
+    wav.append(4, '\0');
+    return wav;
 }
 
 std::string CorePostBody() {
@@ -425,7 +438,7 @@ TEST_SUITE("web_auth") {
         WebHarness harness(WebHarness::Mode::Paired, "correct-horse");
         const auto verifier = harness.path() / "auth" / chime::webd::kVerifierFileName;
         REQUIRE(std::filesystem::is_regular_file(verifier));
-        struct stat st {};
+        struct stat st = {};
         REQUIRE(::stat(verifier.c_str(), &st) == 0);
         CHECK((st.st_mode & 0777) == 0600);
         std::ifstream file(verifier);
@@ -503,5 +516,83 @@ TEST_SUITE("web_auth") {
         const auto pair_response = auth.HandlePair(pair);
         CHECK(pair_response.status == 503);
         CHECK(RequireError(pair_response) == "auth_unavailable");
+    }
+
+    TEST_CASE("cookie parser skips valueless flags before the session cookie") {
+        WebHarness harness;
+        oc::http::HttpRequest request;
+        request.method = "GET";
+        request.path = "/api/v1/config/core";
+        request.headers["cookie"] =
+            "flag; " + std::string(chime::webd::kSessionCookieName) + "=" + harness.session_id() + "; trailing_flag";
+        CHECK(harness.api().Handle(request).status == 200);
+    }
+
+    TEST_CASE("login rejects empty and oversized passwords without running PBKDF2") {
+        const ScopedTempDir tmp;
+        NullLogger logger;
+        chime::webd::AuthStoreOptions options;
+        options.auth_dir = (tmp.path() / "auth").string();
+        options.bootstrap_password = "test-password-ok";
+        options.pbkdf2_iterations = 2000000;
+        chime::webd::AuthStore auth(logger, options);
+        REQUIRE(auth.Ready());
+
+        oc::http::HttpRequest empty_pw;
+        empty_pw.method = "POST";
+        empty_pw.path = "/api/v1/auth/login";
+        empty_pw.body = R"({"password":""})";
+
+        oc::http::HttpRequest oversized_pw;
+        oversized_pw.method = "POST";
+        oversized_pw.path = "/api/v1/auth/login";
+        oversized_pw.body =
+            std::string("{\"password\":\"") + std::string(chime::webd::kMaxPasswordBytes + 1, 'a') + "\"}";
+
+        oc::http::HttpRequest wrong_pw;
+        wrong_pw.method = "POST";
+        wrong_pw.path = "/api/v1/auth/login";
+        wrong_pw.body = R"({"password":"wrong-password"})";
+
+        const auto rejected_started = std::chrono::steady_clock::now();
+        const auto empty_res = auth.HandleLogin(empty_pw);
+        const auto oversized_res = auth.HandleLogin(oversized_pw);
+        const auto rejected_elapsed = std::chrono::steady_clock::now() - rejected_started;
+
+        const auto hashed_started = std::chrono::steady_clock::now();
+        const auto wrong_res = auth.HandleLogin(wrong_pw);
+        const auto hashed_elapsed = std::chrono::steady_clock::now() - hashed_started;
+
+        CHECK(empty_res.status == 400);
+        CHECK(RequireError(empty_res) == "validation_failed");
+        CHECK(oversized_res.status == 400);
+        CHECK(RequireError(oversized_res) == "validation_failed");
+        REQUIRE(wrong_res.status == 401);
+        INFO("rejected_us=", std::chrono::duration_cast<std::chrono::microseconds>(rejected_elapsed).count(),
+             " hashed_us=", std::chrono::duration_cast<std::chrono::microseconds>(hashed_elapsed).count());
+        CHECK(rejected_elapsed * 2 < hashed_elapsed);
+    }
+
+    TEST_CASE("bootstrap pairing removes any stale pairing.code file") {
+        const ScopedTempDir tmp;
+        NullLogger logger;
+        const auto auth_dir = tmp.path() / "auth";
+        std::filesystem::create_directories(auth_dir);
+        const auto stale_pairing = auth_dir / chime::webd::kPairingFileName;
+        {
+            std::ofstream file(stale_pairing);
+            REQUIRE(file.is_open());
+            file << "ABCD2345\n";
+        }
+        REQUIRE(std::filesystem::exists(stale_pairing));
+
+        chime::webd::AuthStoreOptions options;
+        options.auth_dir = auth_dir.string();
+        options.bootstrap_password = "bootstrap-secret";
+        options.pbkdf2_iterations = 2;
+        chime::webd::AuthStore auth(logger, options);
+        REQUIRE(auth.Ready());
+        CHECK(auth.IsPaired());
+        CHECK_FALSE(std::filesystem::exists(stale_pairing));
     }
 }

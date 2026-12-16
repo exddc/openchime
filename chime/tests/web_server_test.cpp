@@ -1,8 +1,11 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
+#include <future>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -38,13 +41,13 @@ std::string TlsExchange(const std::string &bind_address, int port, const std::st
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(fd >= 0);
 
-    struct timeval timeout_tv {};
+    timeval timeout_tv{};
     timeout_tv.tv_sec = static_cast<time_t>(timeout.count());
     timeout_tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout_tv, sizeof(timeout_tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout_tv, sizeof(timeout_tv));
 
-    struct sockaddr_in address {};
+    sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<uint16_t>(port));
     REQUIRE(inet_pton(AF_INET, bind_address.c_str(), &address.sin_addr) == 1);
@@ -88,18 +91,20 @@ std::string TlsExchange(const std::string &bind_address, int port, const std::st
 struct ChimeHttps {
     oc::process::FakeRunner process_runner;
     chime::webd::ConfigStore store;
-    oc::wifi::WifiScanner scanner;
+    std::unique_ptr<oc::wifi::WifiScanner> scanner;
     chime::webd::ApplyManager apply;
     chime::webd::AuthStore auth;
     chime::webd::WebApi api;
     oc::http::TlsServer server;
 
-    ChimeHttps(oc::logging::Logger &logger, const ScopedTempDir &tmp, chime::webd::AuthStoreOptions auth_options)
+    ChimeHttps(oc::logging::Logger &logger, const ScopedTempDir &tmp, chime::webd::AuthStoreOptions auth_options,
+               std::unique_ptr<oc::wifi::WifiScanner> custom_scanner = nullptr)
         : process_runner(), store(logger, (tmp.path() / "chime.conf").string(), (tmp.path() / "wpa.conf").string()),
-          scanner(logger, "wlan0"),
+          scanner(custom_scanner ? std::move(custom_scanner)
+                                 : std::make_unique<oc::wifi::WifiScanner>(logger, "wlan0")),
           apply(logger, process_runner, oc::process::Command{"true", {}}, oc::process::Command{"true", {}}),
           auth(logger, std::move(auth_options)),
-          api(logger, store, scanner, apply, auth, (tmp.path() / "ui").string(), (tmp.path() / "topics.txt").string(),
+          api(logger, store, *scanner, apply, auth, (tmp.path() / "ui").string(), (tmp.path() / "topics.txt").string(),
               (tmp.path() / "sounds").string(), (tmp.path() / "ring.wav").string()),
           server(
               logger, MakeTlsConfig(tmp), [this](const oc::http::HttpRequest &request) { return api.Handle(request); },
@@ -116,6 +121,94 @@ struct ChimeHttps {
         config.log_component = "webd";
         return config;
     }
+};
+
+chime::webd::AuthStoreOptions FastAuthOptions(const ScopedTempDir &tmp) {
+    chime::webd::AuthStoreOptions options;
+    options.auth_dir = (tmp.path() / "auth").string();
+    options.bootstrap_password = "test-password-ok";
+    options.pbkdf2_iterations = 2;
+    return options;
+}
+
+std::string LoginSessionCookie(int port) {
+    const std::string login =
+        TlsExchange("127.0.0.1", port,
+                    "POST /api/v1/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                    "Content-Length: 31\r\n\r\n{\"password\":\"test-password-ok\"}");
+    REQUIRE(login.find("HTTP/1.1 200 OK\r\n") == 0);
+    const std::string prefix = "Set-Cookie: ";
+    const auto session_pos = login.find(prefix + chime::webd::kSessionCookieName + "=");
+    REQUIRE(session_pos != std::string::npos);
+    const auto session_end = login.find(';', session_pos);
+    REQUIRE(session_end != std::string::npos);
+    return login.substr(session_pos + prefix.size(), session_end - (session_pos + prefix.size()));
+}
+
+std::string AuthedGet(int port, const std::string &path, const std::string &session_cookie) {
+    return TlsExchange("127.0.0.1", port,
+                       "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: " + session_cookie + "\r\n\r\n");
+}
+
+class GatedWifiScanner final : public oc::wifi::WifiScanner {
+  public:
+    explicit GatedWifiScanner(oc::logging::Logger &logger)
+        : WifiScanner(logger, "wlan0"), release_signal_(release_.get_future().share()) {}
+
+    oc::wifi::WifiScanResult Scan() const override {
+        if (calls_.fetch_add(1) == 0) {
+            entered_.set_value();
+        }
+        release_signal_.wait();
+        oc::wifi::WifiScanResult result;
+        result.success = true;
+        result.networks.push_back({"LabNet", -42, "WPA2"});
+        return result;
+    }
+
+    bool WaitUntilEntered() { return entered_future_.wait_for(std::chrono::seconds(5)) == std::future_status::ready; }
+
+    void Release() {
+        if (!released_.exchange(true)) {
+            release_.set_value();
+        }
+    }
+
+    int calls() const { return calls_.load(); }
+
+  private:
+    mutable std::promise<void> entered_;
+    std::future<void> entered_future_ = entered_.get_future();
+    std::promise<void> release_;
+    std::shared_future<void> release_signal_;
+    std::atomic<bool> released_{false};
+    mutable std::atomic<int> calls_{0};
+};
+
+class InFlightScan {
+  public:
+    InFlightScan(GatedWifiScanner &scanner, int port, const std::string &session_cookie) : scanner_(scanner) {
+        thread_ = std::thread(
+            [this, port, session_cookie]() { response_ = AuthedGet(port, "/api/v1/wifi/scan", session_cookie); });
+    }
+
+    InFlightScan(const InFlightScan &) = delete;
+    InFlightScan &operator=(const InFlightScan &) = delete;
+
+    ~InFlightScan() { Finish(); }
+
+    const std::string &Finish() {
+        scanner_.Release();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+        return response_;
+    }
+
+  private:
+    GatedWifiScanner &scanner_;
+    std::thread thread_;
+    std::string response_;
 };
 
 } // namespace
@@ -234,7 +327,7 @@ TEST_SUITE("web_server_tls") {
 
         int fd = socket(AF_INET, SOCK_STREAM, 0);
         REQUIRE(fd >= 0);
-        struct sockaddr_in address {};
+        sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_port = htons(static_cast<uint16_t>(server.port()));
         REQUIRE(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
@@ -246,5 +339,63 @@ TEST_SUITE("web_server_tls") {
         const auto elapsed = std::chrono::steady_clock::now() - started;
         CHECK(elapsed < std::chrono::seconds(1));
         close(fd);
+    }
+
+    TEST_CASE("config GET completes while a Wi-Fi scan is still running") {
+        const ScopedTempDir tmp;
+        tmp.WriteFile("chime.conf", kCoreConfig);
+        NullLogger logger;
+        auto gated = std::make_unique<GatedWifiScanner>(logger);
+        GatedWifiScanner &scanner = *gated;
+        ChimeHttps https(logger, tmp, FastAuthOptions(tmp), std::move(gated));
+        auto &server = https.server;
+        REQUIRE(server.Start());
+        const std::string session_cookie = LoginSessionCookie(server.port());
+
+        std::string config_response;
+        std::string scan_response;
+        {
+            InFlightScan scan(scanner, server.port(), session_cookie);
+            REQUIRE(scanner.WaitUntilEntered());
+            config_response = AuthedGet(server.port(), "/api/v1/config/core", session_cookie);
+            scan_response = scan.Finish();
+        }
+        server.Stop();
+
+        CHECK(config_response.find("HTTP/1.1 200 OK\r\n") == 0);
+        CHECK(config_response.find("\"mqtt_host\"") != std::string::npos);
+        CHECK(scan_response.find("HTTP/1.1 200 OK\r\n") == 0);
+        CHECK(scan_response.find("\"LabNet\"") != std::string::npos);
+    }
+
+    TEST_CASE("overlapping Wi-Fi scan gets 409 and leaves a worker for other routes") {
+        const ScopedTempDir tmp;
+        tmp.WriteFile("chime.conf", kCoreConfig);
+        NullLogger logger;
+        auto gated = std::make_unique<GatedWifiScanner>(logger);
+        GatedWifiScanner &scanner = *gated;
+        ChimeHttps https(logger, tmp, FastAuthOptions(tmp), std::move(gated));
+        auto &server = https.server;
+        REQUIRE(server.Start());
+        const std::string session_cookie = LoginSessionCookie(server.port());
+
+        std::string second_scan;
+        std::string config_response;
+        std::string first_scan;
+        {
+            InFlightScan scan(scanner, server.port(), session_cookie);
+            REQUIRE(scanner.WaitUntilEntered());
+            second_scan = AuthedGet(server.port(), "/api/v1/wifi/scan", session_cookie);
+            config_response = AuthedGet(server.port(), "/api/v1/config/core", session_cookie);
+            first_scan = scan.Finish();
+        }
+        server.Stop();
+
+        CHECK(second_scan.find("HTTP/1.1 409 Conflict\r\n") == 0);
+        CHECK(second_scan.find("\"error\":\"scan_in_progress\"") != std::string::npos);
+        CHECK(config_response.find("HTTP/1.1 200 OK\r\n") == 0);
+        CHECK(first_scan.find("HTTP/1.1 200 OK\r\n") == 0);
+        CHECK(first_scan.find("\"LabNet\"") != std::string::npos);
+        CHECK(scanner.calls() == 1);
     }
 }

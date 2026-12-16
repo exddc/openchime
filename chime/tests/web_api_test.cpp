@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -51,14 +52,55 @@ oc::json::JsonValue RequireField(const oc::json::JsonValue &value, const std::st
     return *field;
 }
 
+void AppendLe16(std::string &out, uint16_t value) {
+    out.push_back(static_cast<char>(value & 0xFF));
+    out.push_back(static_cast<char>((value >> 8) & 0xFF));
+}
+
+void AppendLe32(std::string &out, uint32_t value) {
+    out.push_back(static_cast<char>(value & 0xFF));
+    out.push_back(static_cast<char>((value >> 8) & 0xFF));
+    out.push_back(static_cast<char>((value >> 16) & 0xFF));
+    out.push_back(static_cast<char>((value >> 24) & 0xFF));
+}
+
+std::string MakeWav(uint16_t audio_format, uint16_t channels, uint32_t sample_rate, uint16_t bits_per_sample,
+                    std::size_t data_bytes) {
+    const uint16_t block_align = static_cast<uint16_t>(channels * (bits_per_sample / 8));
+    const uint32_t byte_rate = sample_rate * block_align;
+    std::string wav;
+    wav.reserve(44 + data_bytes);
+    wav.append("RIFF", 4);
+    AppendLe32(wav, static_cast<uint32_t>(36 + data_bytes));
+    wav.append("WAVE", 4);
+    wav.append("fmt ", 4);
+    AppendLe32(wav, 16);
+    AppendLe16(wav, audio_format);
+    AppendLe16(wav, channels);
+    AppendLe32(wav, sample_rate);
+    AppendLe32(wav, byte_rate);
+    AppendLe16(wav, block_align);
+    AppendLe16(wav, bits_per_sample);
+    wav.append("data", 4);
+    AppendLe32(wav, static_cast<uint32_t>(data_bytes));
+    wav.append(data_bytes, '\0');
+    return wav;
+}
+
 std::string MinimalWav() {
-    return std::string("RIFF") + std::string("\x24\x00\x00\x00", 4) + "WAVE";
+    return MakeWav(1, 1, 8000, 16, 4);
 }
 
 std::string RequireError(const oc::http::HttpResponse &response) {
     std::string error;
     REQUIRE(RequireField(ParseBody(response), "error").AsString(&error));
     return error;
+}
+
+std::string RequireMessage(const oc::http::HttpResponse &response) {
+    std::string message;
+    REQUIRE(RequireField(ParseBody(response), "message").AsString(&message));
+    return message;
 }
 
 } // namespace
@@ -212,6 +254,27 @@ TEST_SUITE("web_api") {
         CHECK(harness.api().Handle(bad_magic).status == 415);
         CHECK(RequireError(harness.api().Handle(bad_magic)) == "invalid_payload");
 
+        const std::string header_only = std::string("RIFF") + std::string("\x24\x00\x00\x00", 4) + "WAVE";
+        CHECK(harness.api().Handle(harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", header_only)).status ==
+              415);
+        CHECK(harness.api()
+                  .Handle(harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", MakeWav(3, 1, 8000, 16, 4)))
+                  .status == 415);
+        CHECK(harness.api()
+                  .Handle(harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", MakeWav(1, 1, 8000, 16, 0)))
+                  .status == 415);
+        CHECK(harness.api()
+                  .Handle(harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", MakeWav(1, 1, 0, 16, 4)))
+                  .status == 415);
+        const auto twenty_four_bit = harness.api().Handle(
+            harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", MakeWav(1, 1, 8000, 24, 6)));
+        CHECK(twenty_four_bit.status == 415);
+        CHECK(RequireMessage(twenty_four_bit).find("8/16-bit PCM") != std::string::npos);
+        std::string truncated = MinimalWav();
+        truncated.pop_back();
+        CHECK(harness.api().Handle(harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", truncated)).status ==
+              415);
+
         auto bad_type = harness.Request("PUT", "/api/v1/ring/sounds/ring-lab.wav", MinimalWav());
         bad_type.has_content_type = true;
         bad_type.content_type = "application/json";
@@ -328,6 +391,65 @@ TEST_SUITE("web_api") {
         CHECK(conf_text.find("mqtt_username=") != std::string::npos);
         CHECK(conf_text.find("mqtt_username=user") == std::string::npos);
         CHECK(conf_text.find("mqtt_password=mqtt-secret") != std::string::npos);
+    }
+
+    TEST_CASE("enforces ring-sound file count and total size quotas while allowing overwrites") {
+        WebHarness harness;
+        const auto sounds_dir = harness.path() / "sounds";
+
+        for (std::size_t i = 0; i < chime::webd::kMaxRingSoundFiles; ++i) {
+            const std::string path = "/api/v1/ring/sounds/ring-slot-" + std::to_string(i) + ".wav";
+            REQUIRE(harness.api().Handle(harness.Request("PUT", path, MinimalWav())).status == 200);
+        }
+
+        const auto overwrite = harness.api().Handle(
+            harness.Request("PUT", "/api/v1/ring/sounds/ring-slot-0.wav", MakeWav(1, 1, 8000, 16, 8)));
+        CHECK(overwrite.status == 200);
+
+        const auto too_many =
+            harness.api().Handle(harness.Request("PUT", "/api/v1/ring/sounds/ring-extra.wav", MinimalWav()));
+        CHECK(too_many.status == 507);
+        CHECK(RequireError(too_many) == "storage_limit_exceeded");
+        CHECK(RequireMessage(too_many).find("docs/reliability-runbook.md") != std::string::npos);
+        CHECK_FALSE(std::filesystem::exists(sounds_dir / "ring-extra.wav"));
+
+        WebHarness quota_harness;
+        const auto quota_dir = quota_harness.path() / "sounds";
+        std::filesystem::create_directories(quota_dir);
+        const std::size_t large_size = chime::webd::kMaxRingSoundsTotalBytes - 1024;
+        {
+            std::ofstream filler(quota_dir / "ring-existing.wav", std::ios::binary);
+            REQUIRE(filler.is_open());
+            const std::string chunk(large_size, '\0');
+            filler.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+            REQUIRE(filler.good());
+        }
+
+        const std::string two_kib_wav = MakeWav(1, 1, 8000, 16, 2048);
+        const auto over_bytes =
+            quota_harness.api().Handle(quota_harness.Request("PUT", "/api/v1/ring/sounds/ring-over.wav", two_kib_wav));
+        CHECK(over_bytes.status == 507);
+        CHECK(RequireError(over_bytes) == "storage_limit_exceeded");
+        CHECK(RequireMessage(over_bytes).find("docs/reliability-runbook.md") != std::string::npos);
+        CHECK_FALSE(std::filesystem::exists(quota_dir / "ring-over.wav"));
+
+        const auto overwrite_large = quota_harness.api().Handle(
+            quota_harness.Request("PUT", "/api/v1/ring/sounds/ring-existing.wav", two_kib_wav));
+        CHECK(overwrite_large.status == 200);
+    }
+
+    TEST_CASE("missing initial wifi_password returns 400 validation_failed") {
+        WebHarness harness;
+        std::string body = CorePostBody();
+        const std::string wifi_field = "\"wifi_password\": \"supersecret\",";
+        const auto pos = body.find(wifi_field);
+        REQUIRE(pos != std::string::npos);
+        body.replace(pos, wifi_field.size(), "");
+
+        const auto response = harness.api().Handle(harness.Request("POST", "/api/v1/config/core", body));
+        CHECK(response.status == 400);
+        CHECK(RequireError(response) == "validation_failed");
+        CHECK(response.body.find("\"wifi_password\"") != std::string::npos);
     }
 
     TEST_CASE("config save joins the apply worker before ApplyManager is destroyed") {

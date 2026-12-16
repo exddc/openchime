@@ -36,8 +36,9 @@ class WifiScanner {
   public:
     WifiScanner(oc::logging::Logger &logger, std::string interface_name, oc::process::Runner *runner = nullptr,
                 WifiScannerOptions options = {});
+    virtual ~WifiScanner() = default;
 
-    WifiScanResult Scan() const;
+    virtual WifiScanResult Scan() const;
 
   private:
     oc::process::Result RunCommand(const std::string &executable, std::vector<std::string> arguments,

@@ -1,10 +1,8 @@
 #include "chime/webd_api.h"
 
 #include <algorithm>
-#include <cerrno>
-#include <cstdio>
-#include <cstring>
-#include <fcntl.h>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -12,7 +10,8 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <unistd.h>
+#include <string_view>
+#include <sys/stat.h>
 #include <utility>
 #include <vector>
 
@@ -28,6 +27,7 @@
 #include "oc/json/json.h"
 #include "oc/json/validate.h"
 #include "oc/logging/logger.h"
+#include "oc/util/filesystem.h"
 #include "oc/util/strings.h"
 #include "oc/wifi/scan.h"
 
@@ -40,11 +40,7 @@ using oc::http::ServeStaticUi;
 using oc::json::JsonParseResult;
 using oc::json::JsonValue;
 using oc::json::ParseJson;
-using oc::json::ReadOptionalString;
-using oc::json::ReadRequiredBool;
-using oc::json::ReadRequiredInt;
 using oc::json::ReadRequiredString;
-using oc::json::ReadRequiredStringArray;
 using oc::wifi::WifiScanner;
 using oc::wifi::WifiScanResult;
 
@@ -53,6 +49,76 @@ namespace {
 constexpr const char *kDefaultRingSoundName = "ring-default.wav";
 constexpr const char *kReleaseInfoPath = "/etc/openchime-release";
 constexpr const char *kAppVersionPath = "/etc/chime-app-version";
+constexpr mode_t kRingSoundFileMode = 0644;
+constexpr const char *kRingSoundCleanupHint =
+    "; delete unused sounds over SSH (see Ring sound storage in docs/reliability-runbook.md)";
+
+uint16_t ReadLe16(std::string_view data, std::size_t offset) {
+    return static_cast<uint16_t>(static_cast<unsigned char>(data[offset])) |
+           static_cast<uint16_t>(static_cast<uint16_t>(static_cast<unsigned char>(data[offset + 1])) << 8);
+}
+
+uint32_t ReadLe32(std::string_view data, std::size_t offset) {
+    return static_cast<uint32_t>(static_cast<unsigned char>(data[offset])) |
+           (static_cast<uint32_t>(static_cast<unsigned char>(data[offset + 1])) << 8) |
+           (static_cast<uint32_t>(static_cast<unsigned char>(data[offset + 2])) << 16) |
+           (static_cast<uint32_t>(static_cast<unsigned char>(data[offset + 3])) << 24);
+}
+
+bool IsValidPcmWav(std::string_view body) {
+    if (body.size() < 44 || body.compare(0, 4, "RIFF") != 0 || body.compare(8, 4, "WAVE") != 0) {
+        return false;
+    }
+
+    bool have_fmt = false;
+    bool have_data = false;
+    uint16_t audio_format = 0;
+    uint16_t channels = 0;
+    uint32_t sample_rate = 0;
+    uint16_t bits_per_sample = 0;
+    std::size_t data_size = 0;
+
+    std::size_t cursor = 12;
+    while (cursor <= body.size() - 8) {
+        const std::string_view chunk_id = body.substr(cursor, 4);
+        const uint32_t chunk_size = ReadLe32(body, cursor + 4);
+        const std::size_t chunk_data = cursor + 8;
+        if (static_cast<std::size_t>(chunk_size) > body.size() - chunk_data) {
+            return false;
+        }
+        const std::size_t chunk_end = chunk_data + static_cast<std::size_t>(chunk_size);
+
+        if (chunk_id == "fmt ") {
+            if (chunk_size < 16) {
+                return false;
+            }
+            audio_format = ReadLe16(body, chunk_data + 0);
+            channels = ReadLe16(body, chunk_data + 2);
+            sample_rate = ReadLe32(body, chunk_data + 4);
+            bits_per_sample = ReadLe16(body, chunk_data + 14);
+            have_fmt = true;
+        } else if (chunk_id == "data") {
+            data_size = static_cast<std::size_t>(chunk_size);
+            have_data = true;
+        }
+
+        const std::size_t padding = (chunk_size % 2 == 1) ? 1 : 0;
+        if (padding > body.size() - chunk_end) {
+            return false;
+        }
+        cursor = chunk_end + padding;
+    }
+
+    if (!have_fmt || !have_data) {
+        return false;
+    }
+    if (audio_format != 1 || (channels != 1 && channels != 2) || sample_rate == 0 ||
+        (bits_per_sample != 8 && bits_per_sample != 16) || data_size == 0) {
+        return false;
+    }
+    const std::size_t frame_bytes = static_cast<std::size_t>(channels) * static_cast<std::size_t>(bits_per_sample / 8);
+    return data_size % frame_bytes == 0;
+}
 
 std::string MimeTypeOnly(const std::string &content_type) {
     const std::size_t semicolon = content_type.find(';');
@@ -102,28 +168,17 @@ void TrySeedDefaultRingSound(const std::string &ring_sounds_dir, const std::stri
     std::error_code ec;
     const std::filesystem::path source_path(active_ring_sound_path);
     const std::filesystem::path target_path = std::filesystem::path(ring_sounds_dir) / kDefaultRingSoundName;
-    const std::filesystem::path temp_path = target_path.string() + ".tmp";
 
-    if (!std::filesystem::exists(source_path, ec) || !std::filesystem::is_regular_file(source_path, ec)) {
+    if (!std::filesystem::exists(source_path, ec) || ec || !std::filesystem::is_regular_file(source_path, ec) || ec) {
         return;
     }
-    if (std::filesystem::exists(target_path, ec)) {
-        return;
-    }
-
-    std::filesystem::copy_file(source_path, temp_path, std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec) {
-        logger.Warn("webd", "failed to seed default ring sound: copy " + source_path.string() + " -> " +
-                                temp_path.string() + " error=" + ec.message());
+    if (std::filesystem::exists(target_path, ec) || ec) {
         return;
     }
 
-    std::filesystem::rename(temp_path, target_path, ec);
-    if (ec) {
-        std::error_code remove_ec;
-        std::filesystem::remove(temp_path, remove_ec);
-        logger.Warn("webd", "failed to seed default ring sound: rename " + temp_path.string() + " -> " +
-                                target_path.string() + " error=" + ec.message());
+    std::string copy_error;
+    if (!oc::util::AtomicCopyFile(source_path.string(), target_path.string(), kRingSoundFileMode, &copy_error)) {
+        logger.Warn("webd", "failed to seed default ring sound: " + copy_error);
     }
 }
 
@@ -131,7 +186,8 @@ std::vector<std::string> ReadObservedTopicsFromFile(const std::string &path, std
     std::vector<std::string> topics;
     std::ifstream file(path);
     if (!file.is_open()) {
-        if (std::filesystem::exists(path) && error != nullptr) {
+        std::error_code ec;
+        if (std::filesystem::exists(path, ec) && !ec && error != nullptr) {
             *error = "failed to open observed topics file";
         }
         return topics;
@@ -149,18 +205,6 @@ std::vector<std::string> ReadObservedTopicsFromFile(const std::string &path, std
         }
     }
     return topics;
-}
-
-std::string ReadTrimmedFirstLine(const std::string &path) {
-    std::ifstream file(path);
-    if (!file.is_open()) {
-        return "";
-    }
-    std::string line;
-    if (!std::getline(file, line)) {
-        return "";
-    }
-    return oc::config::trim(line);
 }
 
 std::map<std::string, std::string> ReadKeyValueFile(const std::string &path) {
@@ -318,7 +362,6 @@ HttpResponse WebApi::Handle(const HttpRequest &request) {
     if (!IsApiPath(request.path) || IsPublicApi(request)) {
         return router_.Dispatch(request);
     }
-    const std::lock_guard<std::mutex> lock(product_mutex_);
     return AuthorizeAndDispatch(request);
 }
 
@@ -340,7 +383,11 @@ HttpResponse WebApi::AuthorizeAndDispatch(const HttpRequest &request) {
 }
 
 HttpResponse WebApi::HandleGetCoreConfig() {
-    const SaveResult loaded = config_store_.LoadCoreConfig();
+    SaveResult loaded;
+    {
+        const std::lock_guard<std::mutex> lock(config_mutex_);
+        loaded = config_store_.LoadCoreConfig();
+    }
     if (!loaded.success) {
         return JsonHttpError(500, "load_failed", loaded.error);
     }
@@ -372,22 +419,27 @@ HttpResponse WebApi::HandlePostCoreConfig(const HttpRequest &request) {
 
     const bool missing_success_sound = !GetObjectField(parsed.value, "notification_success_sound_path").has_value();
     const bool missing_failure_sound = !GetObjectField(parsed.value, "notification_failure_sound_path").has_value();
-    if (missing_success_sound || missing_failure_sound) {
-        const SaveResult loaded = config_store_.LoadCoreConfig();
-        if (!loaded.success) {
-            return JsonHttpError(500, "save_failed", loaded.error);
+
+    SaveResult saved;
+    {
+        const std::lock_guard<std::mutex> lock(config_mutex_);
+        if (missing_success_sound || missing_failure_sound) {
+            const SaveResult loaded = config_store_.LoadCoreConfig();
+            if (!loaded.success) {
+                return JsonHttpError(500, "save_failed", loaded.error);
+            }
+            if (missing_success_sound) {
+                save_request.config.notification_success_sound_path =
+                    loaded.snapshot.config.notification_success_sound_path;
+            }
+            if (missing_failure_sound) {
+                save_request.config.notification_failure_sound_path =
+                    loaded.snapshot.config.notification_failure_sound_path;
+            }
         }
-        if (missing_success_sound) {
-            save_request.config.notification_success_sound_path =
-                loaded.snapshot.config.notification_success_sound_path;
-        }
-        if (missing_failure_sound) {
-            save_request.config.notification_failure_sound_path =
-                loaded.snapshot.config.notification_failure_sound_path;
-        }
+        saved = config_store_.SaveCoreConfig(save_request);
     }
 
-    const SaveResult saved = config_store_.SaveCoreConfig(save_request);
     if (!saved.validation_errors.empty()) {
         return JsonHttpBody(400, JsonValue::Object({
                                      {"error", JsonValue::String("validation_failed")},
@@ -403,7 +455,15 @@ HttpResponse WebApi::HandlePostCoreConfig(const HttpRequest &request) {
 }
 
 HttpResponse WebApi::HandleWifiScan() {
-    const WifiScanResult scan = wifi_scanner_.Scan();
+    WifiScanResult scan;
+    {
+        const std::unique_lock<std::mutex> lock(wifi_scan_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return JsonHttpError(409, "scan_in_progress",
+                                 "a Wi-Fi scan is already running; try again when it finishes");
+        }
+        scan = wifi_scanner_.Scan();
+    }
     if (!scan.success) {
         return JsonHttpError(503, "scan_failed", scan.error);
     }
@@ -426,7 +486,7 @@ HttpResponse WebApi::HandleGetSystemVersion() {
     const std::map<std::string, std::string> release_values = ReadKeyValueFile(kReleaseInfoPath);
     const std::string chime_version_fallback = ReadValueOrDefault(
         release_values, "CHIME_APP_VERSION_FULL", ReadValueOrDefault(release_values, "CHIME_APP_VERSION", "unknown"));
-    const std::string app_version_file = ReadTrimmedFirstLine(kAppVersionPath);
+    const std::string app_version_file = oc::util::ReadTrimmedFile(kAppVersionPath);
     const std::string chime_version = app_version_file.empty() ? chime_version_fallback : app_version_file;
     const std::string os_version =
         ReadValueOrDefault(release_values, "OPENCHIME_OS_VERSION_FULL",
@@ -452,6 +512,8 @@ HttpResponse WebApi::HandleGetObservedTopics() {
 }
 
 HttpResponse WebApi::HandleGetRingSounds() {
+    const std::lock_guard<std::mutex> lock(sounds_mutex_);
+
     std::string ensure_error;
     if (!EnsureDirectoryExists(ring_sounds_dir_, &ensure_error)) {
         return JsonHttpError(500, "ring_sounds_unavailable", ensure_error);
@@ -460,14 +522,7 @@ HttpResponse WebApi::HandleGetRingSounds() {
     TrySeedDefaultRingSound(ring_sounds_dir_, active_ring_sound_path_, logger_);
 
     const std::string selected_path = ring_sounds_dir_ + "/selected.txt";
-    std::string selected_name;
-    {
-        std::ifstream selected_file(selected_path);
-        if (selected_file.is_open()) {
-            std::getline(selected_file, selected_name);
-            selected_name = oc::config::trim(selected_name);
-        }
-    }
+    std::string selected_name = oc::util::ReadTrimmedFile(selected_path);
 
     std::vector<std::string> sounds;
     std::error_code ec;
@@ -495,10 +550,10 @@ HttpResponse WebApi::HandleGetRingSounds() {
     }
     if (!selected_name_valid && !selected_name.empty()) {
         selected_name.clear();
-        std::ofstream selected_file(selected_path, std::ios::out | std::ios::trunc);
-        if (!selected_file.is_open()) {
-            logger_.Warn("webd", "failed to clear invalid selected sound file: " + selected_path +
-                                     " error=" + std::strerror(errno));
+        std::string clear_error;
+        if (!oc::util::AtomicWriteFile(selected_path, "", kRingSoundFileMode, &clear_error)) {
+            logger_.Warn("webd",
+                         "failed to clear invalid selected sound file: " + selected_path + " error=" + clear_error);
         }
     }
 
@@ -520,38 +575,59 @@ HttpResponse WebApi::HandleUploadRingSound(const HttpRequest &request) {
             return JsonHttpError(415, "invalid_payload", "payload is not a WAV file");
         }
     }
-    if (request.body.size() < 12 || request.body.rfind("RIFF", 0) != 0 || request.body.compare(8, 4, "WAVE") != 0) {
-        return JsonHttpError(415, "invalid_payload", "payload is not a WAV file");
+    if (!IsValidPcmWav(request.body)) {
+        return JsonHttpError(415, "invalid_payload",
+                             "payload must be an uncompressed 8/16-bit PCM WAV file, mono or stereo");
     }
+
+    const std::lock_guard<std::mutex> lock(sounds_mutex_);
 
     std::string ensure_error;
     if (!EnsureDirectoryExists(ring_sounds_dir_, &ensure_error)) {
         return JsonHttpError(500, "ring_sounds_unavailable", ensure_error);
     }
 
-    const std::filesystem::path sound_path = std::filesystem::path(ring_sounds_dir_) / sound_name;
-    const std::filesystem::path temp_path = sound_path.string() + ".tmp";
-    {
-        std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
-        if (!output.is_open()) {
-            return JsonHttpError(500, "save_failed", "failed to open destination");
+    std::size_t other_files = 0;
+    std::uint64_t other_bytes = 0;
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::directory_iterator(ring_sounds_dir_, ec)) {
+        if (ec) {
+            break;
         }
-        output.write(request.body.data(), static_cast<std::streamsize>(request.body.size()));
-        output.flush();
-        if (!output.good()) {
-            output.close();
-            std::error_code remove_ec;
-            std::filesystem::remove(temp_path, remove_ec);
-            return JsonHttpError(500, "save_failed", "failed to write destination");
+        std::error_code file_ec;
+        if (!entry.is_regular_file(file_ec) || file_ec) {
+            continue;
+        }
+        const std::string name = entry.path().filename().string();
+        if (!IsSafeSoundName(name) || name == sound_name) {
+            continue;
+        }
+        ++other_files;
+        const std::uint64_t size = std::filesystem::file_size(entry.path(), file_ec);
+        if (!file_ec) {
+            other_bytes += size;
         }
     }
+    if (ec) {
+        return JsonHttpError(500, "ring_sounds_unavailable",
+                             "failed to inspect ring sounds directory: " + ec.message());
+    }
+    if (other_files + 1 > kMaxRingSoundFiles) {
+        return JsonHttpError(507, "storage_limit_exceeded",
+                             "maximum of " + std::to_string(kMaxRingSoundFiles) + " ring sounds reached" +
+                                 kRingSoundCleanupHint);
+    }
+    if (request.body.size() > kMaxRingSoundsTotalBytes ||
+        other_bytes > static_cast<std::uint64_t>(kMaxRingSoundsTotalBytes - request.body.size())) {
+        return JsonHttpError(507, "storage_limit_exceeded",
+                             "ring sound storage quota of " + std::to_string(kMaxRingSoundsTotalBytes / (1024 * 1024)) +
+                                 " MiB exceeded" + kRingSoundCleanupHint);
+    }
 
-    std::error_code rename_ec;
-    std::filesystem::rename(temp_path, sound_path, rename_ec);
-    if (rename_ec) {
-        std::error_code remove_ec;
-        std::filesystem::remove(temp_path, remove_ec);
-        return JsonHttpError(500, "save_failed", "failed to move destination");
+    const std::filesystem::path sound_path = std::filesystem::path(ring_sounds_dir_) / sound_name;
+    std::string write_error;
+    if (!oc::util::AtomicWriteFile(sound_path.string(), request.body, kRingSoundFileMode, &write_error)) {
+        return JsonHttpError(500, "save_failed", write_error);
     }
 
     return JsonHttpBody(200, JsonValue::Object({
@@ -574,70 +650,39 @@ HttpResponse WebApi::HandleSelectRingSound(const HttpRequest &request) {
         return JsonHttpError(400, "invalid_sound_name", "Use ring-*.wav");
     }
 
+    const std::lock_guard<std::mutex> lock(sounds_mutex_);
+
     std::string ensure_error;
     if (!EnsureDirectoryExists(ring_sounds_dir_, &ensure_error)) {
         return JsonHttpError(500, "ring_sounds_unavailable", ensure_error);
     }
 
     const std::filesystem::path source = std::filesystem::path(ring_sounds_dir_) / *sound_name;
-    if (!std::filesystem::exists(source) || !std::filesystem::is_regular_file(source)) {
+    std::error_code ec;
+    const bool source_exists = std::filesystem::exists(source, ec);
+    if (ec) {
+        return JsonHttpError(500, "ring_sounds_unavailable", "failed to inspect sound file: " + ec.message());
+    }
+    const bool source_regular = source_exists && std::filesystem::is_regular_file(source, ec);
+    if (ec) {
+        return JsonHttpError(500, "ring_sounds_unavailable", "failed to inspect sound file: " + ec.message());
+    }
+    if (!source_regular) {
         return JsonHttpError(404, "not_found", "sound file does not exist");
     }
 
     const std::filesystem::path target_path(active_ring_sound_path_);
-    std::error_code ec;
-    std::filesystem::create_directories(target_path.parent_path(), ec);
-    if (ec) {
-        return JsonHttpError(500, "create_directory_failed", "failed to create parent directory: " + ec.message());
-    }
-
-    const std::filesystem::path temp_path = target_path.string() + ".tmp";
-    std::filesystem::copy_file(source, temp_path, std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec) {
-        return JsonHttpError(500, "activate_failed", "failed to copy selected sound");
-    }
-
-    std::filesystem::rename(temp_path, target_path, ec);
-    if (ec) {
-        std::filesystem::remove(temp_path, ec);
-        return JsonHttpError(500, "activate_failed", "failed to activate selected sound");
+    std::string activate_error;
+    if (!oc::util::AtomicCopyFile(source.string(), target_path.string(), kRingSoundFileMode, &activate_error)) {
+        return JsonHttpError(500, "activate_failed", activate_error);
     }
 
     bool selection_persisted = true;
-    {
-        const std::string selected_path = ring_sounds_dir_ + "/selected.txt";
-        const std::string temp_selected_path = selected_path + ".tmp";
-        const std::string selected_value = *sound_name + "\n";
-
-        int fd = open(temp_selected_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd < 0) {
-            selection_persisted = false;
-            logger_.Warn("webd", "failed to open selected file for write: " + temp_selected_path +
-                                     " error=" + std::strerror(errno));
-        } else {
-            bool io_ok = true;
-            const ssize_t written = write(fd, selected_value.data(), static_cast<size_t>(selected_value.size()));
-            if (written != static_cast<ssize_t>(selected_value.size())) {
-                io_ok = false;
-            }
-            if (io_ok && fsync(fd) != 0) {
-                io_ok = false;
-            }
-            if (close(fd) != 0) {
-                io_ok = false;
-            }
-            if (!io_ok) {
-                selection_persisted = false;
-                logger_.Warn("webd",
-                             "failed to write selected file: " + temp_selected_path + " error=" + std::strerror(errno));
-                std::remove(temp_selected_path.c_str());
-            } else if (std::rename(temp_selected_path.c_str(), selected_path.c_str()) != 0) {
-                selection_persisted = false;
-                logger_.Warn("webd",
-                             "failed to write selected file: " + selected_path + " error=" + std::strerror(errno));
-                std::remove(temp_selected_path.c_str());
-            }
-        }
+    const std::string selected_path = ring_sounds_dir_ + "/selected.txt";
+    std::string selected_error;
+    if (!oc::util::AtomicWriteFile(selected_path, *sound_name + "\n", kRingSoundFileMode, &selected_error)) {
+        selection_persisted = false;
+        logger_.Warn("webd", "failed to write selected file: " + selected_path + " error=" + selected_error);
     }
 
     return JsonHttpBody(200, JsonValue::Object({

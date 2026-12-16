@@ -26,6 +26,7 @@ constexpr const char *kDefaultAuthDir = "/var/lib/chime/auth";
 constexpr const char *kVerifierFileName = "admin.verifier";
 constexpr const char *kPairingFileName = "pairing.code";
 constexpr int kDefaultPbkdf2Iterations = 600000;
+constexpr std::size_t kMaxPasswordBytes = 128;
 constexpr std::size_t kMaxAuthSessions = 8;
 constexpr std::size_t kMaxAuthAttemptClients = 64;
 
@@ -113,6 +114,7 @@ class AuthStore {
     AuthStoreOptions options_;
     mutable std::mutex mutex_;
     bool ready_ = false;
+    bool paired_ = false;
     std::string pairing_code_;
     mutable std::map<std::string, Session> sessions_;
     mutable std::map<std::string, AttemptWindow> pair_attempts_;

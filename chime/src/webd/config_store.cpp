@@ -1,5 +1,6 @@
 #include "chime/webd_config_store.h"
 
+#include <cctype>
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
@@ -41,12 +42,44 @@ bool ReadAllLines(const std::string &path, std::vector<std::string> *lines, std:
     while (std::getline(file, line)) {
         output.push_back(line);
     }
+    if (file.bad()) {
+        *error = "failed to read file '" + path + "': " + std::strerror(errno);
+        return false;
+    }
     lines->swap(output);
     return true;
 }
 
+bool ReadRawFile(const std::string &path, std::string *content, std::string *error) {
+    if (content == nullptr || error == nullptr) {
+        return false;
+    }
+
+    std::ifstream file(path, std::ios::binary);
+    if (!file.is_open()) {
+        *error = "failed to open file '" + path + "': " + std::strerror(errno);
+        return false;
+    }
+
+    std::string data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (file.bad()) {
+        *error = "failed to read file '" + path + "': " + std::strerror(errno);
+        return false;
+    }
+    *content = std::move(data);
+    return true;
+}
+
 bool ReadAllLinesIfExists(const std::string &path, std::vector<std::string> *lines, std::string *error) {
-    if (!std::filesystem::exists(path)) {
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path, ec);
+    if (ec) {
+        if (error != nullptr) {
+            *error = "failed to inspect file '" + path + "': " + ec.message();
+        }
+        return false;
+    }
+    if (!exists) {
         lines->clear();
         return true;
     }
@@ -103,6 +136,26 @@ std::string QuoteForWpa(const std::string &value) {
     return out;
 }
 
+bool IsHexPsk(std::string_view value) {
+    if (value.size() != 64) {
+        return false;
+    }
+    for (const char c : value) {
+        if (!std::isxdigit(static_cast<unsigned char>(c))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool IsNetworkBlockStart(std::string_view trimmed) {
+    const std::size_t eq = trimmed.find('=');
+    if (eq == std::string_view::npos) {
+        return false;
+    }
+    return oc::config::trim(trimmed.substr(0, eq)) == "network" && oc::config::trim(trimmed.substr(eq + 1)) == "{";
+}
+
 struct WpaData {
     std::vector<std::string> lines;
     std::string ssid;
@@ -120,7 +173,7 @@ WpaData ParseWpaData(const std::vector<std::string> &lines) {
     bool block_closed = false;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const std::string trimmed = oc::config::trim(lines[i]);
-        if (!in_block && trimmed == "network={") {
+        if (!in_block && IsNetworkBlockStart(trimmed)) {
             in_block = true;
             data.has_network_block = true;
             data.block_start = i;
@@ -182,7 +235,28 @@ SaveResult ConfigStore::SaveCoreConfig(const SaveRequest &request) {
         return existing;
     }
 
+    const bool has_new_wifi_password = request.wifi_password.has_value() && !request.wifi_password->empty();
+    if (!has_new_wifi_password && !existing.snapshot.wifi_password_set) {
+        result.validation_errors.push_back({"wifi_password", "wifi_password is required"});
+        result.error = "validation_failed";
+        return result;
+    }
+
+    std::error_code exists_ec;
+    const bool wpa_existed = std::filesystem::exists(wpa_supplicant_path_, exists_ec);
+    if (exists_ec) {
+        result.error = "failed to inspect '" + wpa_supplicant_path_ + "': " + exists_ec.message();
+        return result;
+    }
+
     std::string error;
+    std::string previous_wpa_content;
+    if (wpa_existed && !ReadRawFile(wpa_supplicant_path_, &previous_wpa_content, &error)) {
+        logger_.Error("webd", "failed to snapshot wpa_supplicant.conf: " + error);
+        result.error = error;
+        return result;
+    }
+
     if (!SaveWpaSupplicant(request, existing.snapshot, &error)) {
         logger_.Error("webd", "failed to save wpa_supplicant.conf: " + error);
         result.error = error;
@@ -191,6 +265,19 @@ SaveResult ConfigStore::SaveCoreConfig(const SaveRequest &request) {
 
     if (!SaveChimeConfig(request, existing.snapshot, &error)) {
         logger_.Error("webd", "failed to save chime.conf: " + error);
+        if (wpa_existed) {
+            std::string rollback_error;
+            if (!oc::util::AtomicWriteFile(wpa_supplicant_path_, previous_wpa_content, kWpaConfigMode,
+                                           &rollback_error)) {
+                logger_.Error("webd", "failed to roll back wpa_supplicant.conf: " + rollback_error);
+            }
+        } else {
+            std::error_code remove_ec;
+            std::filesystem::remove(wpa_supplicant_path_, remove_ec);
+            if (remove_ec) {
+                logger_.Error("webd", "failed to remove new wpa_supplicant.conf on rollback: " + remove_ec.message());
+            }
+        }
         result.error = error;
         return result;
     }
@@ -264,13 +351,8 @@ SaveResult ConfigStore::LoadCoreConfigInternal() const {
 bool ConfigStore::SaveChimeConfig(const SaveRequest &request, const CoreConfigSnapshot &existing,
                                   std::string *error) const {
     std::string original;
-    {
-        std::ifstream file(chime_config_path_);
-        if (!file.is_open()) {
-            *error = "failed to open file '" + chime_config_path_ + "'";
-            return false;
-        }
-        original.assign((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (!ReadRawFile(chime_config_path_, &original, error)) {
+        return false;
     }
 
     auto document = oc::config::ParseKvDocument(original);
@@ -326,7 +408,7 @@ bool ConfigStore::SaveWpaSupplicant(const SaveRequest &request, const CoreConfig
     }
 
     const std::string ssid_line = "    ssid=" + QuoteForWpa(request.config.wifi_ssid);
-    const std::string psk_line = "    psk=" + QuoteForWpa(password_value);
+    const std::string psk_line = "    psk=" + (IsHexPsk(password_value) ? password_value : QuoteForWpa(password_value));
 
     if (!parsed.has_network_block) {
         if (!lines.empty() && !lines.back().empty()) {

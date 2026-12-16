@@ -196,6 +196,8 @@ std::string_view StatusText(int code) {
         return "Service Unavailable";
     case 504:
         return "Gateway Timeout";
+    case 507:
+        return "Insufficient Storage";
     default:
         return "Error";
     }
