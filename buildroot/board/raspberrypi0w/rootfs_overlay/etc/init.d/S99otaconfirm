@@ -1,27 +1,131 @@
 #!/bin/sh
 
+OTA_PENDING_FILE="${OTA_PENDING_FILE:-/data/ota/pending.env}"
+OTA_CONFIRM_BIN="${OTA_CONFIRM_BIN:-/usr/local/sbin/ota-confirm}"
+OTA_CONFIRM_LOG="${OTA_CONFIRM_LOG:-/var/log/chime.log}"
+OTA_CONFIRM_POLL_SECONDS="${OTA_CONFIRM_POLL_SECONDS:-2}"
+OTA_CONFIRM_STABLE_SECONDS="${OTA_CONFIRM_STABLE_SECONDS:-30}"
+OTA_CONFIRM_TIMEOUT_SECONDS="${OTA_CONFIRM_TIMEOUT_SECONDS:-120}"
+CHIME_INIT="${CHIME_INIT:-/etc/init.d/S99chime}"
+WEBD_INIT="${WEBD_INIT:-/etc/init.d/S45webd}"
+
+POLL_SECONDS_DEFAULT=2
+STABLE_SECONDS_DEFAULT=30
+TIMEOUT_SECONDS_DEFAULT=120
+
+is_non_negative_integer() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+load_settings() {
+    if ! is_non_negative_integer "$OTA_CONFIRM_POLL_SECONDS" || [ "$OTA_CONFIRM_POLL_SECONDS" -lt 1 ]; then
+        OTA_CONFIRM_POLL_SECONDS="$POLL_SECONDS_DEFAULT"
+    fi
+    if ! is_non_negative_integer "$OTA_CONFIRM_STABLE_SECONDS"; then
+        OTA_CONFIRM_STABLE_SECONDS="$STABLE_SECONDS_DEFAULT"
+    fi
+    if ! is_non_negative_integer "$OTA_CONFIRM_TIMEOUT_SECONDS"; then
+        OTA_CONFIRM_TIMEOUT_SECONDS="$TIMEOUT_SECONDS_DEFAULT"
+    fi
+}
+
+log_line() {
+    mkdir -p "$(dirname "$OTA_CONFIRM_LOG")"
+    echo "[$(date)] [ota-confirm] $*" >> "$OTA_CONFIRM_LOG"
+}
+
+now_seconds() {
+    if [ -r /proc/uptime ]; then
+        read -r UPTIME _ < /proc/uptime
+        echo "${UPTIME%%.*}"
+    else
+        date +%s
+    fi
+}
+
+service_is_healthy() {
+    STATUS_OUT="$("$1" status 2>/dev/null || true)"
+    printf '%s\n' "$STATUS_OUT" | grep -Fq "supervisor is running" || return 1
+    printf '%s\n' "$STATUS_OUT" | grep -Fq "process is running" || return 1
+    return 0
+}
+
+check_services() {
+    if ! service_is_healthy "$CHIME_INIT"; then
+        UNHEALTHY_REASON="chime not healthy"
+        return 1
+    fi
+    if ! service_is_healthy "$WEBD_INIT"; then
+        UNHEALTHY_REASON="webd not healthy"
+        return 1
+    fi
+    return 0
+}
+
+confirm_when_stable() {
+    if [ ! -f "$OTA_PENDING_FILE" ]; then
+        echo "OK (no pending update)"
+        return 0
+    fi
+
+    load_settings
+    STARTED_AT="$(now_seconds)"
+    HEALTHY_SINCE=""
+    log_line "waiting for services to stay healthy for ${OTA_CONFIRM_STABLE_SECONDS}s (timeout ${OTA_CONFIRM_TIMEOUT_SECONDS}s)"
+
+    while [ -f "$OTA_PENDING_FILE" ]; do
+        NOW="$(now_seconds)"
+        if check_services; then
+            [ -n "$HEALTHY_SINCE" ] || HEALTHY_SINCE="$NOW"
+            if [ $((NOW - HEALTHY_SINCE)) -ge "$OTA_CONFIRM_STABLE_SECONDS" ]; then
+                if "$OTA_CONFIRM_BIN" >/dev/null 2>&1; then
+                    log_line "confirmed pending update after $((NOW - HEALTHY_SINCE))s healthy"
+                    echo "OK (confirmed)"
+                    return 0
+                fi
+                log_line "WARN: ota-confirm failed; update left pending"
+                echo "WARN (confirm failed)"
+                return 1
+            fi
+        else
+            HEALTHY_SINCE=""
+        fi
+
+        if [ $((NOW - STARTED_AT)) -ge "$OTA_CONFIRM_TIMEOUT_SECONDS" ]; then
+            if [ -n "$HEALTHY_SINCE" ]; then
+                REASON="healthy for only $((NOW - HEALTHY_SINCE))s"
+            else
+                REASON="$UNHEALTHY_REASON"
+            fi
+            log_line "WARN: services not stable within ${OTA_CONFIRM_TIMEOUT_SECONDS}s (${REASON}); update left pending"
+            echo "WARN (timed out: ${REASON})"
+            return 1
+        fi
+
+        sleep "$OTA_CONFIRM_POLL_SECONDS"
+    done
+
+    log_line "pending update cleared before confirmation"
+    echo "OK (no pending update)"
+    return 0
+}
+
 start() {
     printf "Starting ota-confirm: "
 
-    if [ ! -f /data/ota/pending.env ]; then
+    if [ ! -f "$OTA_PENDING_FILE" ]; then
         echo "OK (no pending update)"
         return
     fi
 
-    if ! /etc/init.d/S99chime status | grep -q "supervisor is running"; then
-        echo "WARN (chime not healthy)"
-        return
-    fi
-    if ! /etc/init.d/S45webd status | grep -q "supervisor is running"; then
-        echo "WARN (webd not healthy)"
-        return
-    fi
-
-    if /usr/local/sbin/ota-confirm >/dev/null 2>&1; then
-        echo "OK (confirmed)"
-    else
-        echo "WARN (confirm failed)"
-    fi
+    (
+        exec </dev/null >/dev/null 2>&1
+        confirm_when_stable
+    ) &
+    echo "OK (confirming in background)"
 }
 
 stop() {
@@ -35,8 +139,13 @@ case "$1" in
     stop)
         stop
         ;;
+    confirm)
+        printf "Confirming OTA update: "
+        confirm_when_stable
+        exit $?
+        ;;
     *)
-        echo "Usage: $0 {start|stop}"
+        echo "Usage: $0 {start|stop|confirm}"
         exit 1
         ;;
 esac
