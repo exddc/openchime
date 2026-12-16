@@ -1,21 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1389.6" height="717.6" viewBox="-8 -5.6 1389.6 717.6" font-family="Arial, Helvetica, sans-serif">
-<rect x="-8" y="-5.6" width="1389.6" height="717.6" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1389.1" height="717.6" viewBox="-8 -5.6 1389.1 717.6" font-family="Arial, Helvetica, sans-serif">
+<rect x="-8" y="-5.6" width="1389.1" height="717.6" fill="#ffffff"/>
 <g fill="none" stroke="#008700" stroke-width="1.2" stroke-linecap="square">
 <path d="M126.4 61H355.2"/>
 <path d="M126.4 81H355.2"/>
 <path d="M126.4 101H355.2"/>
-<path d="M515.2 61H772.2"/>
-<path d="M515.2 81H700.3M700.3 81V183M700.3 183H772.2"/>
-<path d="M515.2 101H690.3M690.3 101V203M690.3 203H772.2"/>
-<path d="M515.2 121H680.3M680.3 121V325M680.3 325H768.3"/>
-<path d="M515.2 141H670.3M670.3 141V345M670.3 345H768.3"/>
-<path d="M515.2 161H660.3M660.3 161V467M660.3 467H796.7"/>
-<path d="M515.2 181H650.3M650.3 181V487M650.3 487H796.7"/>
-<path d="M515.2 201H640.3M640.3 201V507M640.3 507H796.7"/>
-<path d="M946.7 467H1047.3M1047.3 467V629M1047.3 629H1103.7"/>
-<path d="M515.2 221H630.3M630.3 221V649M630.3 649H1103.7"/>
-<path d="M946.7 487H1103.7"/>
-<path d="M946.7 507H1103.7"/>
+<path d="M515.2 61H771.6"/>
+<path d="M515.2 81H699.7M699.7 81V183M699.7 183H771.6"/>
+<path d="M515.2 101H689.7M689.7 101V203M689.7 203H771.6"/>
+<path d="M515.2 121H679.7M679.7 121V325M679.7 325H767.7"/>
+<path d="M515.2 141H669.7M669.7 141V345M669.7 345H767.7"/>
+<path d="M515.2 161H659.7M659.7 161V467M659.7 467H796.1"/>
+<path d="M515.2 181H649.7M649.7 181V487M649.7 487H796.1"/>
+<path d="M515.2 201H639.7M639.7 201V507M639.7 507H796.1"/>
+<path d="M946.1 467H1046.7M1046.7 467V629M1046.7 629H1103.2"/>
+<path d="M515.2 221H629.7M629.7 221V649M629.7 649H1103.2"/>
+<path d="M946.1 487H1103.2"/>
+<path d="M946.1 507H1103.2"/>
 </g>
 <g stroke="#870000">
 <line x1="126.4" y1="61" x2="106.4" y2="61"/>
@@ -33,31 +33,31 @@
 <line x1="515.2" y1="181" x2="495.2" y2="181"/>
 <line x1="515.2" y1="201" x2="495.2" y2="201"/>
 <line x1="515.2" y1="221" x2="495.2" y2="221"/>
-<line x1="772.2" y1="61" x2="792.2" y2="61"/>
-<line x1="772.2" y1="183" x2="792.2" y2="183"/>
-<line x1="772.2" y1="203" x2="792.2" y2="203"/>
-<line x1="768.3" y1="325" x2="788.3" y2="325"/>
-<line x1="768.3" y1="345" x2="788.3" y2="345"/>
-<line x1="796.7" y1="467" x2="816.7" y2="467"/>
-<line x1="796.7" y1="487" x2="816.7" y2="487"/>
-<line x1="796.7" y1="507" x2="816.7" y2="507"/>
-<line x1="946.7" y1="467" x2="926.7" y2="467"/>
-<line x1="946.7" y1="487" x2="926.7" y2="487"/>
-<line x1="946.7" y1="507" x2="926.7" y2="507"/>
-<line x1="1103.7" y1="629" x2="1123.7" y2="629"/>
-<line x1="1103.7" y1="649" x2="1123.7" y2="649"/>
-<line x1="1103.7" y1="487" x2="1123.7" y2="487"/>
-<line x1="1103.7" y1="507" x2="1123.7" y2="507"/>
+<line x1="771.6" y1="61" x2="791.6" y2="61"/>
+<line x1="771.6" y1="183" x2="791.6" y2="183"/>
+<line x1="771.6" y1="203" x2="791.6" y2="203"/>
+<line x1="767.7" y1="325" x2="787.7" y2="325"/>
+<line x1="767.7" y1="345" x2="787.7" y2="345"/>
+<line x1="796.1" y1="467" x2="816.1" y2="467"/>
+<line x1="796.1" y1="487" x2="816.1" y2="487"/>
+<line x1="796.1" y1="507" x2="816.1" y2="507"/>
+<line x1="946.1" y1="467" x2="926.1" y2="467"/>
+<line x1="946.1" y1="487" x2="926.1" y2="487"/>
+<line x1="946.1" y1="507" x2="926.1" y2="507"/>
+<line x1="1103.2" y1="629" x2="1123.2" y2="629"/>
+<line x1="1103.2" y1="649" x2="1123.2" y2="649"/>
+<line x1="1103.2" y1="487" x2="1123.2" y2="487"/>
+<line x1="1103.2" y1="507" x2="1123.2" y2="507"/>
 </g>
 <g fill="#ffffff" stroke="#333333">
 <rect x="46.4" y="46" width="60" height="70"/>
 <rect x="375.2" y="46" width="120" height="190"/>
-<rect x="792.2" y="46" width="60" height="30"/>
-<rect x="792.2" y="168" width="60" height="50"/>
-<rect x="788.3" y="310" width="60" height="50"/>
-<rect x="816.7" y="452" width="110" height="70"/>
-<rect x="1123.7" y="614" width="60" height="50"/>
-<rect x="1123.7" y="472" width="60" height="50"/>
+<rect x="791.6" y="46" width="60" height="30"/>
+<rect x="791.6" y="168" width="60" height="50"/>
+<rect x="787.7" y="310" width="60" height="50"/>
+<rect x="816.1" y="452" width="110" height="70"/>
+<rect x="1123.2" y="614" width="60" height="50"/>
+<rect x="1123.2" y="472" width="60" height="50"/>
 </g>
 <g fill="#cc0000">
 </g>
@@ -82,66 +82,66 @@
 <text x="489.2" y="225" font-size="11" text-anchor="end">12V_RTN</text>
 <text x="435.2" y="24" font-size="12" fill="#000084" text-anchor="middle">JUICER</text>
 <text x="435.2" y="39" font-size="12" fill="#000084" text-anchor="middle">Ring power board</text>
-<text x="375.2" y="250" font-size="10" fill="#555555">Prototype; see boards.md. Mains under insulating</text>
-<text x="375.2" y="262" font-size="10" fill="#555555">cover. PE1 bonds backplate; JP1 bonds 5 V return to</text>
-<text x="375.2" y="274" font-size="10" fill="#555555">PE. Logical terminals; protection qualification</text>
-<text x="375.2" y="286" font-size="10" fill="#555555">pending.</text>
-<text x="782.2" y="58" font-size="10" fill="#870000" text-anchor="middle">1</text>
-<text x="798.2" y="65" font-size="11">PE</text>
-<text x="822.2" y="24" font-size="12" fill="#000084" text-anchor="middle">FRONT</text>
-<text x="822.2" y="39" font-size="12" fill="#000084" text-anchor="middle">Metal front plate</text>
-<text x="792.2" y="90" font-size="10" fill="#555555">PE bond: ring terminal and serrated washer. Front</text>
-<text x="792.2" y="102" font-size="10" fill="#555555">plate also supports switches.</text>
-<text x="782.2" y="180" font-size="10" fill="#870000" text-anchor="middle">2</text>
-<text x="798.2" y="187" font-size="11">5V_IN</text>
-<text x="782.2" y="200" font-size="10" fill="#870000" text-anchor="middle">6</text>
-<text x="798.2" y="207" font-size="11">GND_IN</text>
-<text x="822.2" y="146" font-size="12" fill="#000084" text-anchor="middle">J8</text>
-<text x="822.2" y="161" font-size="12" fill="#000084" text-anchor="middle">Raspberry Pi GPIO, male</text>
-<text x="792.2" y="232" font-size="10" fill="#555555">Zero 2 W physical pins: 5 V on 2, return on 6. Branch</text>
-<text x="792.2" y="244" font-size="10" fill="#555555">protection pending.</text>
-<text x="794.3" y="329" font-size="11">VIN</text>
-<text x="794.3" y="349" font-size="11">GND</text>
-<text x="818.3" y="288" font-size="12" fill="#000084" text-anchor="middle">U1</text>
-<text x="818.3" y="303" font-size="12" fill="#000084" text-anchor="middle">MAX98357A</text>
-<text x="788.3" y="374" font-size="10" fill="#555555">Adafruit 3006. C1 470 uF and C2 100 nF at VIN/GND.</text>
-<text x="788.3" y="386" font-size="10" fill="#555555">Signals: wiring-audio.</text>
-<text x="822.7" y="471" font-size="11">JD-VCC</text>
-<text x="822.7" y="491" font-size="11">GND</text>
-<text x="822.7" y="511" font-size="11">COM1</text>
-<text x="920.7" y="471" font-size="11" text-anchor="end">NO1</text>
-<text x="920.7" y="491" font-size="11" text-anchor="end">COM2</text>
-<text x="920.7" y="511" font-size="11" text-anchor="end">NO2</text>
-<text x="871.7" y="430" font-size="12" fill="#000084" text-anchor="middle">U3</text>
-<text x="871.7" y="445" font-size="12" fill="#000084" text-anchor="middle">2-ch 5V relay</text>
-<text x="816.7" y="536" font-size="10" fill="#555555">Module qualification deferred. Remove JD-VCC</text>
-<text x="816.7" y="548" font-size="10" fill="#555555">jumper. Strike: COM1/NO1; dry gate contact:</text>
-<text x="816.7" y="560" font-size="10" fill="#555555">COM2/NO2. Logic: wiring-io.</text>
-<text x="1129.7" y="633" font-size="11">STRIKE+</text>
-<text x="1129.7" y="653" font-size="11">STRIKE-</text>
-<text x="1153.7" y="592" font-size="12" fill="#000084" text-anchor="middle">JOUT1</text>
-<text x="1153.7" y="607" font-size="12" fill="#000084" text-anchor="middle">Strike outlet</text>
-<text x="1123.7" y="678" font-size="10" fill="#555555">effeff 118 A7. D1 at coil: cathode STRIKE+, anode</text>
-<text x="1123.7" y="690" font-size="10" fill="#555555">STRIKE-. External cable length excluded.</text>
-<text x="1129.7" y="491" font-size="11">GATE_A</text>
-<text x="1129.7" y="511" font-size="11">GATE_B</text>
-<text x="1153.7" y="450" font-size="12" fill="#000084" text-anchor="middle">JOUT2</text>
-<text x="1153.7" y="465" font-size="12" fill="#000084" text-anchor="middle">Gate outlet</text>
-<text x="1123.7" y="536" font-size="10" fill="#555555">Potential-free gate start contact; 30 V DC / 1 A design</text>
-<text x="1123.7" y="548" font-size="10" fill="#555555">limit.</text>
+<text x="375.2" y="250" font-size="10" fill="#555555">PSU12 feeds strike fuse F1 and on-board AP63300</text>
+<text x="375.2" y="262" font-size="10" fill="#555555">buck. PE1 bonds backplate. JP1 bonds common 5 V</text>
+<text x="375.2" y="274" font-size="10" fill="#555555">and 12 V return to PE. Mains under cover. Protection</text>
+<text x="375.2" y="286" font-size="10" fill="#555555">qualification pending.</text>
+<text x="781.6" y="58" font-size="10" fill="#870000" text-anchor="middle">1</text>
+<text x="797.6" y="65" font-size="11">PE</text>
+<text x="821.6" y="24" font-size="12" fill="#000084" text-anchor="middle">FRONT</text>
+<text x="821.6" y="39" font-size="12" fill="#000084" text-anchor="middle">Metal front plate</text>
+<text x="791.6" y="90" font-size="10" fill="#555555">PE bond: ring terminal and serrated washer. Front</text>
+<text x="791.6" y="102" font-size="10" fill="#555555">plate also supports switches.</text>
+<text x="781.6" y="180" font-size="10" fill="#870000" text-anchor="middle">2</text>
+<text x="797.6" y="187" font-size="11">5V_IN</text>
+<text x="781.6" y="200" font-size="10" fill="#870000" text-anchor="middle">6</text>
+<text x="797.6" y="207" font-size="11">GND_IN</text>
+<text x="821.6" y="146" font-size="12" fill="#000084" text-anchor="middle">J8</text>
+<text x="821.6" y="161" font-size="12" fill="#000084" text-anchor="middle">Raspberry Pi GPIO, male</text>
+<text x="791.6" y="232" font-size="10" fill="#555555">Zero 2 W physical pins: 5 V on 2, return on 6. Branch</text>
+<text x="791.6" y="244" font-size="10" fill="#555555">protection pending.</text>
+<text x="793.7" y="329" font-size="11">VIN</text>
+<text x="793.7" y="349" font-size="11">GND</text>
+<text x="817.7" y="288" font-size="12" fill="#000084" text-anchor="middle">U1</text>
+<text x="817.7" y="303" font-size="12" fill="#000084" text-anchor="middle">MAX98357A</text>
+<text x="787.7" y="374" font-size="10" fill="#555555">Adafruit 3006. C1 470 uF and C2 100 nF at VIN/GND.</text>
+<text x="787.7" y="386" font-size="10" fill="#555555">Signals: wiring-audio.</text>
+<text x="822.1" y="471" font-size="11">JD-VCC</text>
+<text x="822.1" y="491" font-size="11">GND</text>
+<text x="822.1" y="511" font-size="11">COM1</text>
+<text x="920.1" y="471" font-size="11" text-anchor="end">NO1</text>
+<text x="920.1" y="491" font-size="11" text-anchor="end">COM2</text>
+<text x="920.1" y="511" font-size="11" text-anchor="end">NO2</text>
+<text x="871.1" y="430" font-size="12" fill="#000084" text-anchor="middle">U3</text>
+<text x="871.1" y="445" font-size="12" fill="#000084" text-anchor="middle">2-ch 5V relay</text>
+<text x="816.1" y="536" font-size="10" fill="#555555">Module qualification deferred. Remove JD-VCC</text>
+<text x="816.1" y="548" font-size="10" fill="#555555">jumper. Strike: COM1/NO1; dry gate contact:</text>
+<text x="816.1" y="560" font-size="10" fill="#555555">COM2/NO2. Logic: wiring-io.</text>
+<text x="1129.2" y="633" font-size="11">STRIKE+</text>
+<text x="1129.2" y="653" font-size="11">STRIKE-</text>
+<text x="1153.2" y="592" font-size="12" fill="#000084" text-anchor="middle">JOUT1</text>
+<text x="1153.2" y="607" font-size="12" fill="#000084" text-anchor="middle">Strike outlet</text>
+<text x="1123.2" y="678" font-size="10" fill="#555555">effeff 118 A7. D1 at coil: cathode STRIKE+, anode</text>
+<text x="1123.2" y="690" font-size="10" fill="#555555">STRIKE-. External cable length excluded.</text>
+<text x="1129.2" y="491" font-size="11">GATE_A</text>
+<text x="1129.2" y="511" font-size="11">GATE_B</text>
+<text x="1153.2" y="450" font-size="12" fill="#000084" text-anchor="middle">JOUT2</text>
+<text x="1153.2" y="465" font-size="12" fill="#000084" text-anchor="middle">Gate outlet</text>
+<text x="1123.2" y="536" font-size="10" fill="#555555">Potential-free gate start contact; 30 V DC / 1 A design</text>
+<text x="1123.2" y="548" font-size="10" fill="#555555">limit.</text>
 <text x="352.2" y="58" font-size="10" fill="#000084" text-anchor="end">WAC BN</text>
 <text x="352.2" y="78" font-size="10" fill="#000084" text-anchor="end">WAC BU</text>
 <text x="352.2" y="98" font-size="10" fill="#000084" text-anchor="end">WAC GNYE</text>
-<text x="769.2" y="58" font-size="10" fill="#000084" text-anchor="end">W1 GNYE</text>
-<text x="769.2" y="180" font-size="10" fill="#000084" text-anchor="end">W2 RD</text>
-<text x="769.2" y="200" font-size="10" fill="#000084" text-anchor="end">W2 BK</text>
-<text x="765.3" y="322" font-size="10" fill="#000084" text-anchor="end">W3 RD</text>
-<text x="765.3" y="342" font-size="10" fill="#000084" text-anchor="end">W3 BK</text>
-<text x="793.7" y="464" font-size="10" fill="#000084" text-anchor="end">W4 RD</text>
-<text x="793.7" y="484" font-size="10" fill="#000084" text-anchor="end">W4 BK</text>
-<text x="793.7" y="504" font-size="10" fill="#000084" text-anchor="end">W5 RD</text>
-<text x="1100.7" y="626" font-size="10" fill="#000084" text-anchor="end">W6 RD</text>
-<text x="1100.7" y="646" font-size="10" fill="#000084" text-anchor="end">W7 BK</text>
-<text x="1100.7" y="484" font-size="10" fill="#000084" text-anchor="end">W8 WH</text>
-<text x="1100.7" y="504" font-size="10" fill="#000084" text-anchor="end">W8 WH</text>
+<text x="768.6" y="58" font-size="10" fill="#000084" text-anchor="end">W1 GNYE</text>
+<text x="768.6" y="180" font-size="10" fill="#000084" text-anchor="end">W2 RD</text>
+<text x="768.6" y="200" font-size="10" fill="#000084" text-anchor="end">W2 BK</text>
+<text x="764.7" y="322" font-size="10" fill="#000084" text-anchor="end">W3 RD</text>
+<text x="764.7" y="342" font-size="10" fill="#000084" text-anchor="end">W3 BK</text>
+<text x="793.1" y="464" font-size="10" fill="#000084" text-anchor="end">W4 RD</text>
+<text x="793.1" y="484" font-size="10" fill="#000084" text-anchor="end">W4 BK</text>
+<text x="793.1" y="504" font-size="10" fill="#000084" text-anchor="end">W5 RD</text>
+<text x="1100.2" y="626" font-size="10" fill="#000084" text-anchor="end">W6 RD</text>
+<text x="1100.2" y="646" font-size="10" fill="#000084" text-anchor="end">W7 BK</text>
+<text x="1100.2" y="484" font-size="10" fill="#000084" text-anchor="end">W8 WH</text>
+<text x="1100.2" y="504" font-size="10" fill="#000084" text-anchor="end">W8 WH</text>
 </svg>

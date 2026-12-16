@@ -1,6 +1,6 @@
 metadata:
   title: Ring power and strike
-  description: Juicer power board with the mains inlet and both Class II modules, 5 V and 12 V distribution, strike and gate outputs; estimated lengths for the 300 x 150 mm casing
+  description: Juicer power board with one isolated 12 V supply and a 5 V buck converter, strike and gate outputs; estimated lengths for the 300 x 150 mm casing
   notes: Prototype; protection and insulation qualification pending. Installation cable terminates on the Juicer in the mains compartment; circuits in boards.md.
     Lengths include service slack; the supply cable, strike cable, and gate cable are excluded.
 connectors:
@@ -16,9 +16,9 @@ connectors:
     type: Ring power board
     ignore_in_bom: true
     notes: |
-      Prototype; see boards.md. Mains under insulating cover. PE1
-      bonds backplate; JP1 bonds 5 V return to PE. Logical terminals;
-      protection qualification pending.
+      PSU12 feeds strike fuse F1 and on-board AP63300 buck. PE1 bonds
+      backplate. JP1 bonds common 5 V and 12 V return to PE.
+      Mains under cover. Protection qualification pending.
     pins: [L, N, PE, PE_FRONT, 5V_PI, GND_PI, 5V_AMP, GND_AMP, JD-VCC, GND_RLY, 12V_FUSED, 12V_RTN]
     hide_disconnected_pins: false
   FRONT:
