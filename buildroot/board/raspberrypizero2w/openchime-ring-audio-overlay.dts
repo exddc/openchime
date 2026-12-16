@@ -19,6 +19,10 @@
 					format = "i2s";
 					bitclock-master;
 					frame-master;
+					// SPH0645 requires 64 BCLK/LRCLK; pin 2x32-bit slots so
+					// 16-bit playback does not drop BCLK to 32x.
+					dai-tdm-slot-num = <2>;
+					dai-tdm-slot-width = <32>;
 				};
 			};
 		};

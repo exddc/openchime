@@ -91,6 +91,7 @@ jobs:
             ninja-build pkg-config \
             libmosquitto-dev \
             libssl-dev \
+            device-tree-compiler \
             clang-format-18 clang-tidy-18 shellcheck rsync
 
       - name: Install webui deps
@@ -100,6 +101,7 @@ jobs:
           expected="$(tr -d '[:space:]' < ../buildroot/bun-version)"
           test "$(bun --version)" = "$expected"
           bun install --frozen-lockfile
+          bun run check
           bun test
           bun run build
           bash ../buildroot/board/common/assert_chime_web_ui_dist.sh dist
@@ -148,6 +150,7 @@ jobs:
           bash ./scripts/test_ring_post_build.sh
           bash ./scripts/test_ring_build_targets.sh
           bash ./scripts/test_ring_post_image.sh
+          bash ./scripts/test_ring_audio_overlay.sh
           bash ./scripts/test_timesync.sh
 
       - name: Test flash script safeguards

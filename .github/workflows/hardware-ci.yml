@@ -1,0 +1,49 @@
+name: hardware CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "hardware/**"
+      - "scripts/wiring/**"
+      - "buildroot/bun-version"
+      - "buildroot/board/*/config.txt"
+      - "buildroot/board/*/rootfs_overlay/etc/inittab"
+      - ".github/workflows/hardware-ci.yml"
+  pull_request:
+    paths:
+      - "hardware/**"
+      - "scripts/wiring/**"
+      - "buildroot/bun-version"
+      - "buildroot/board/*/config.txt"
+      - "buildroot/board/*/rootfs_overlay/etc/inittab"
+      - ".github/workflows/hardware-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: hardware-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  wiring:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Read pinned Bun version
+        id: bun-version
+        run: echo "version=$(tr -d '[:space:]' < buildroot/bun-version)" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ steps.bun-version.outputs.version }}
+
+      - name: Verify hardware wiring and SVGs
+        working-directory: scripts/wiring
+        run: |
+          bun install --frozen-lockfile
+          bun test
+          bun render.ts --check ../../hardware/chime/wiring.yml ../../hardware/ring/wiring-*.yml
+          bun verify.ts

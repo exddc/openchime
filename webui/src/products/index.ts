@@ -43,7 +43,7 @@ export const productPages: ProductPage[] = [
   {
     id: "chime",
     title: "Chime Web Console",
-    subtitle: "Configure Wi-Fi and MQTT. Changes are applied automatically.",
+    subtitle: "Configure Wi-Fi, MQTT, volume, and ring sounds.",
     loadingTitle: "Chime Web Console",
     loadingMessage: "Checking device setup…",
     pairTitle: "Set up this Chime",
