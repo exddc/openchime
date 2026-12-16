@@ -428,6 +428,7 @@ TEST_SUITE("chime_service_ring") {
         CHECK(d2 > d1);
         CHECK(d3 >= 175);
         CHECK(d3 < 800);
+        CHECK(d3 < d2 + 100);
 
         const auto drop_time = std::chrono::steady_clock::now();
         fake_client->TriggerLoopErrorOnce();
@@ -440,6 +441,7 @@ TEST_SUITE("chime_service_ring") {
             std::chrono::duration_cast<std::chrono::milliseconds>(reconnects[0] - drop_time).count();
         CHECK(reset_delay >= 35);
         CHECK(reset_delay < 500);
+        CHECK(reset_delay < d1);
 
         stop_source.request_stop();
         worker.join();

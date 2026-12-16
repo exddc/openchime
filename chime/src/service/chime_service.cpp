@@ -445,7 +445,6 @@ void ChimeService::OnDisconnect(int rc) {
 
 void ChimeService::OnMessage(const oc::mqtt::Message &message) {
     messages_received_.fetch_add(1, std::memory_order_relaxed);
-    RecordObservedTopic(message.topic);
 
     std::string payload_for_log = oc::util::SanitizePayloadForLog(message.payload);
     if (payload_for_log.size() > kMaxPayloadLogBytes) {
@@ -461,6 +460,8 @@ void ChimeService::OnMessage(const oc::mqtt::Message &message) {
         logger_.Info("chime", "ring received");
         audio_player_.Play(config_.sound_path, config_.volume_ring);
     }
+
+    RecordObservedTopic(message.topic);
 }
 
 bool ChimeService::RingTopicMatches(const std::string &message_topic) const {
