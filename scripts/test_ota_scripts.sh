@@ -56,108 +56,166 @@ read_kv() {
     sed -n "s/^${key}=//p" "$file" | tail -n 1
 }
 
+write_status_mock() {
+    local path="$1"
+    local name="$2"
+    cat > "$path" <<EOF
+#!/bin/sh
+c=\$(cat "$path.count" 2>/dev/null || echo 0)
+c=\$((c + 1))
+echo "\$c" > "$path.count"
+state=\$(sed -n "\${c}p" "$path.states")
+[ -n "\$state" ] || state=\$(tail -n 1 "$path.states")
+echo "$name supervisor is running (PID 100)"
+if [ "\$state" = up ]; then
+    echo "$name process is running"
+else
+    echo "$name process is not running (supervisor will restart it)"
+fi
+EOF
+    chmod +x "$path"
+}
+
+set_states() {
+    local path="$1"
+    shift
+    printf '%s\n' "$@" > "$path.states"
+    rm -f "$path.count"
+}
+
 test_s99otaconfirm() {
     local work="$TMP_ROOT/s99otaconfirm"
     mkdir -p "$work"
 
     local pending="$work/pending.env"
-    local confirm_called="$work/confirm_called"
+    local confirm_log="$work/confirm.log"
+    local log="$work/chime.log"
     local mock_confirm="$work/ota-confirm"
     local mock_chime="$work/S99chime"
     local mock_webd="$work/S45webd"
 
     cat > "$mock_confirm" <<EOF
 #!/bin/sh
-echo "confirmed" >> "$confirm_called"
+echo "webd_calls=\$(cat "$mock_webd.count")" >> "$confirm_log"
 rm -f "$pending"
 EOF
     chmod +x "$mock_confirm"
+    write_status_mock "$mock_chime" chime
+    write_status_mock "$mock_webd" chime-webd
 
-    : > "$pending"
-    rm -f "$confirm_called"
-    cat > "$mock_chime" <<'EOF'
-#!/bin/sh
-echo "chime supervisor is running (PID 101)"
-echo "chime process is not running (supervisor will restart it)"
-EOF
-    cat > "$mock_webd" <<'EOF'
-#!/bin/sh
-echo "chime-webd supervisor is running (PID 102)"
-echo "chime-webd process is running"
-EOF
-    chmod +x "$mock_chime" "$mock_webd"
+    reset_case() {
+        : > "$pending"
+        rm -f "$confirm_log" "$log"
+    }
 
-    local out
-    out="$(OTA_PENDING_FILE="$pending" OTA_CONFIRM_BIN="$mock_confirm" \
-        OTA_CONFIRM_STABLE_SECONDS=0 CHIME_INIT="$mock_chime" WEBD_INIT="$mock_webd" \
-        /bin/sh "$CHIME_S99OTACONFIRM" start)"
-    assert_contains "$out" "WARN (chime not healthy)" "chime crash-loop rejected"
-    [ ! -f "$confirm_called" ] || fail "ota-confirm was called while chime process was not running"
-    [ -f "$pending" ] || fail "pending.env removed despite unhealthy chime"
+    run_confirm() {
+        local script="$1"
+        shift
+        env OTA_PENDING_FILE="$pending" OTA_CONFIRM_BIN="$mock_confirm" OTA_CONFIRM_LOG="$log" \
+            OTA_CONFIRM_POLL_SECONDS=1 OTA_CONFIRM_STABLE_SECONDS=2 OTA_CONFIRM_TIMEOUT_SECONDS=8 \
+            CHIME_INIT="$mock_chime" WEBD_INIT="$mock_webd" "$@" \
+            /bin/sh "$script" confirm
+    }
 
-    cat > "$mock_webd" <<'EOF'
-#!/bin/sh
-echo "chime-webd supervisor is running (PID 102)"
-echo "chime-webd process is not running (supervisor will restart it)"
-EOF
-    out="$(OTA_PENDING_FILE="$pending" OTA_CONFIRM_BIN="$mock_confirm" \
-        OTA_CONFIRM_STABLE_SECONDS=0 WEBD_INIT="$mock_webd" \
-        /bin/sh "$RING_S99OTACONFIRM" start)"
-    assert_contains "$out" "WARN (webd not healthy)" "ring webd crash-loop rejected"
-    [ ! -f "$confirm_called" ] || fail "ota-confirm was called on Ring while webd process was not running"
+    local out rc
 
-    local webd_count="$work/webd_count"
-    printf '0\n' > "$webd_count"
-    cat > "$mock_webd" <<EOF
-#!/bin/sh
-c=\$(cat "$webd_count")
-c=\$((c + 1))
-echo "\$c" > "$webd_count"
-echo "chime-webd supervisor is running (PID 102)"
-if [ "\$c" -eq 1 ]; then
-    echo "chime-webd process is running"
-else
-    echo "chime-webd process is not running (supervisor will restart it)"
-fi
-EOF
-    chmod +x "$mock_webd"
+    reset_case
+    set_states "$mock_chime" up down up down up down up down up down
+    set_states "$mock_webd" up
+    rc=0
+    out="$(run_confirm "$CHIME_S99OTACONFIRM" OTA_CONFIRM_TIMEOUT_SECONDS=5)" || rc=$?
+    [ "$rc" -ne 0 ] || fail "chime crash loop: expected non-zero exit, got 0: $out"
+    assert_contains "$out" "WARN (timed out" "chime crash loop result"
+    [ ! -f "$confirm_log" ] || fail "chime crash loop: ota-confirm was called"
+    [ -f "$pending" ] || fail "chime crash loop: pending.env was removed"
+    assert_contains "$(cat "$log")" "update left pending" "chime crash loop log"
 
-    out="$(OTA_PENDING_FILE="$pending" OTA_CONFIRM_BIN="$mock_confirm" \
-        OTA_CONFIRM_STABLE_SECONDS=1 WEBD_INIT="$mock_webd" \
-        /bin/sh "$RING_S99OTACONFIRM" start)"
-    assert_contains "$out" "WARN (webd not healthy)" "stability window catches post-start crash"
-    [ ! -f "$confirm_called" ] || fail "ota-confirm was called when service crashed during stability window"
+    reset_case
+    set_states "$mock_webd" down
+    rc=0
+    out="$(run_confirm "$RING_S99OTACONFIRM" OTA_CONFIRM_TIMEOUT_SECONDS=2)" || rc=$?
+    [ "$rc" -ne 0 ] || fail "ring webd down: expected non-zero exit, got 0: $out"
+    assert_contains "$out" "WARN (timed out: webd not healthy)" "ring webd down result"
+    [ ! -f "$confirm_log" ] || fail "ring webd down: ota-confirm was called"
+    [ -f "$pending" ] || fail "ring webd down: pending.env was removed"
 
-    cat > "$mock_chime" <<'EOF'
-#!/bin/sh
-echo "chime supervisor is running (PID 101)"
-echo "chime process is running"
-EOF
-    cat > "$mock_webd" <<'EOF'
-#!/bin/sh
-echo "chime-webd supervisor is running (PID 102)"
-echo "chime-webd process is running"
-EOF
-    chmod +x "$mock_chime" "$mock_webd"
+    reset_case
+    set_states "$mock_webd" down down up
+    rc=0
+    out="$(run_confirm "$RING_S99OTACONFIRM")" || rc=$?
+    [ "$rc" -eq 0 ] || fail "webd healthy after restarts: expected exit 0, got $rc: $out"
+    assert_contains "$out" "OK (confirmed)" "webd healthy after restarts result"
+    [ ! -f "$pending" ] || fail "webd healthy after restarts: pending.env was not cleared"
+    assert_contains "$(cat "$log")" "confirmed pending update" "webd healthy after restarts log"
 
-    : > "$pending"
-    rm -f "$confirm_called"
-    out="$(OTA_PENDING_FILE="$pending" OTA_CONFIRM_BIN="$mock_confirm" \
-        OTA_CONFIRM_STABLE_SECONDS=0 CHIME_INIT="$mock_chime" WEBD_INIT="$mock_webd" \
-        /bin/sh "$CHIME_S99OTACONFIRM" start)"
-    assert_contains "$out" "OK (confirmed)" "chime healthy confirmation"
-    [ -f "$confirm_called" ] || fail "ota-confirm was not called for healthy chime"
-    [ ! -f "$pending" ] || fail "pending.env was not cleared on confirmation"
+    reset_case
+    set_states "$mock_webd" up down up
+    rc=0
+    out="$(run_confirm "$RING_S99OTACONFIRM")" || rc=$?
+    [ "$rc" -eq 0 ] || fail "webd crash mid-window: expected exit 0, got $rc: $out"
+    assert_contains "$out" "OK (confirmed)" "webd crash mid-window result"
+    local calls
+    calls="$(sed -n 's/^webd_calls=//p' "$confirm_log")"
+    [ "$calls" -ge 4 ] || fail "webd crash mid-window: expected confirmation at status call 4 or later, got call $calls"
 
-    : > "$pending"
-    rm -f "$confirm_called"
-    out="$(OTA_PENDING_FILE="$pending" OTA_CONFIRM_BIN="$mock_confirm" \
-        OTA_CONFIRM_STABLE_SECONDS=0 WEBD_INIT="$mock_webd" \
-        /bin/sh "$RING_S99OTACONFIRM" start)"
-    assert_contains "$out" "OK (confirmed)" "ring healthy confirmation"
-    [ -f "$confirm_called" ] || fail "ota-confirm was not called for healthy ring"
+    reset_case
+    set_states "$mock_chime" up
+    set_states "$mock_webd" up
+    rc=0
+    out="$(run_confirm "$CHIME_S99OTACONFIRM" OTA_CONFIRM_STABLE_SECONDS=1)" || rc=$?
+    [ "$rc" -eq 0 ] || fail "chime healthy: expected exit 0, got $rc: $out"
+    assert_contains "$out" "OK (confirmed)" "chime healthy result"
+    [ -f "$mock_chime.count" ] || fail "chime healthy: S99chime status was not checked"
+    [ ! -f "$pending" ] || fail "chime healthy: pending.env was not cleared"
 
-    echo "[test-ota-scripts] PASS: S99otaconfirm health checks"
+    reset_case
+    set_states "$mock_chime" down
+    set_states "$mock_webd" up
+    rc=0
+    out="$(run_confirm "$RING_S99OTACONFIRM" OTA_CONFIRM_STABLE_SECONDS=1)" || rc=$?
+    [ "$rc" -eq 0 ] || fail "ring healthy: expected exit 0, got $rc: $out"
+    assert_contains "$out" "OK (confirmed)" "ring healthy result"
+    [ ! -f "$mock_chime.count" ] || fail "ring healthy: S99chime status was checked on Ring"
+    [ ! -f "$pending" ] || fail "ring healthy: pending.env was not cleared"
+
+    reset_case
+    set_states "$mock_webd" down
+    (sleep 1; rm -f "$pending") &
+    local remover_pid=$!
+    rc=0
+    out="$(run_confirm "$RING_S99OTACONFIRM")" || rc=$?
+    wait "$remover_pid"
+    [ "$rc" -eq 0 ] || fail "pending removed externally: expected exit 0, got $rc: $out"
+    assert_contains "$out" "OK (no pending update)" "pending removed externally result"
+    [ ! -f "$confirm_log" ] || fail "pending removed externally: ota-confirm was called"
+
+    rm -f "$pending"
+    out="$(OTA_PENDING_FILE="$pending" /bin/sh "$CHIME_S99OTACONFIRM" start)"
+    assert_eq "$out" "Starting ota-confirm: OK (no pending update)" "start without pending update"
+
+    reset_case
+    set_states "$mock_chime" up
+    set_states "$mock_webd" up
+    local start_out="$work/start.out"
+    local t0 t1
+    t0="$(date +%s)"
+    env OTA_PENDING_FILE="$pending" OTA_CONFIRM_BIN="$mock_confirm" OTA_CONFIRM_LOG="$log" \
+        OTA_CONFIRM_POLL_SECONDS=1 OTA_CONFIRM_STABLE_SECONDS=2 OTA_CONFIRM_TIMEOUT_SECONDS=8 \
+        CHIME_INIT="$mock_chime" WEBD_INIT="$mock_webd" \
+        /bin/sh "$CHIME_S99OTACONFIRM" start 2>&1 | cat > "$start_out"
+    t1="$(date +%s)"
+    [ $((t1 - t0)) -le 1 ] || fail "start: expected return within 1s, took $((t1 - t0))s"
+    assert_eq "$(cat "$start_out")" "Starting ota-confirm: OK (confirming in background)" "start output"
+    [ ! -f "$confirm_log" ] || fail "start: ota-confirm ran before the stability window elapsed"
+    local tries=0
+    while [ -f "$pending" ] && [ "$tries" -lt 10 ]; do
+        sleep 1
+        tries=$((tries + 1))
+    done
+    [ -f "$confirm_log" ] || fail "start: background check did not run ota-confirm within 10s"
+    assert_contains "$(cat "$log")" "confirmed pending update" "start background log"
+
+    echo "[test-ota-scripts] PASS: S99otaconfirm stability window and background start"
 }
 
 test_s42otaguard_and_rollback() {
