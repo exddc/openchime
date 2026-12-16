@@ -378,10 +378,72 @@ TEST_SUITE("aplay_audio_player") {
         CHECK(processes.Calls()[11].command.arguments.back() == path.string());
     }
 
+    TEST_CASE("cached mixer control that times out once is retried on the next ring") {
+        const ScopedTempDir tmp;
+        const auto path = tmp.WriteFile("ring.wav", MakePcmWav(16, {0xe8, 0x03}));
+        RecordingLogger logger;
+        oc::process::FakeRunner processes;
+        bool master_times_out = false;
+        processes.SetHandler([&](const oc::process::Request &request) {
+            if (request.command.executable == "amixer") {
+                if (request.command.arguments.size() >= 3 && request.command.arguments[2] == "Master") {
+                    return master_times_out ? oc::process::TimedOut() : oc::process::Exited(0);
+                }
+                return oc::process::Exited(1);
+            }
+            return oc::process::Exited(0);
+        });
+        chime::AplayAudioPlayer player(logger, processes, true);
+
+        player.Play(path.string(), 80);
+        REQUIRE(WaitIdle(player));
+        REQUIRE(processes.Calls().size() == 4);
+
+        master_times_out = true;
+        player.Play(path.string(), 60);
+        REQUIRE(WaitIdle(player));
+        REQUIRE(processes.Calls().size() == 14);
+        CHECK(processes.Calls().back().command.executable == "aplay");
+
+        master_times_out = false;
+        player.Play(path.string(), 40);
+        REQUIRE(WaitIdle(player));
+        const auto calls = processes.Calls();
+        REQUIRE(calls.size() == 18);
+        CHECK(calls[16].command.executable == "amixer");
+        CHECK(calls[16].command.arguments[2] == "Master");
+        CHECK(calls[16].command.arguments[3] == "40%");
+        CHECK(calls[17].command.executable == "aplay");
+        CHECK(calls[17].command.arguments.back() == path.string());
+        CHECK(CountMessages(logger.Entries(), oc::logging::Level::kWarn, "failed to set volume via amixer") == 0);
+    }
+
+    TEST_CASE("fallback warning is not repeated while amixer keeps timing out") {
+        const ScopedTempDir tmp;
+        const auto path = tmp.WriteFile("ring.wav", MakePcmWav(16, {0xe8, 0x03}));
+        RecordingLogger logger;
+        oc::process::FakeRunner processes;
+        processes.SetHandler([](const oc::process::Request &request) {
+            if (request.command.executable == "amixer") {
+                return oc::process::TimedOut();
+            }
+            return oc::process::Exited(0);
+        });
+        chime::AplayAudioPlayer player(logger, processes, true);
+
+        player.Play(path.string(), 50);
+        REQUIRE(WaitIdle(player));
+        player.Play(path.string(), 50);
+        REQUIRE(WaitIdle(player));
+        CHECK(CountMessages(logger.Entries(), oc::logging::Level::kWarn, "failed to set volume via amixer") == 0);
+    }
+
     TEST_CASE("oversized and corrupt wav files fall back safely without crashing") {
         const ScopedTempDir tmp;
-        static constexpr char kCorruptWav[] = "RIFF\x20\0\0\0WAVEfmt \x10\0\0\0short";
-        const auto corrupt = tmp.WriteFile("corrupt.wav", std::string_view(kCorruptWav, sizeof(kCorruptWav) - 1));
+        std::string corrupt_wav = MakePcmWav(16, {0xe8, 0x03, 0x18, 0xfc});
+        const std::string_view data_size_bytes("\xff\xff\x00\x00", 4);
+        corrupt_wav.replace(40, 4, data_size_bytes);
+        const auto corrupt = tmp.WriteFile("corrupt.wav", corrupt_wav);
         const auto oversized = tmp.WriteFile("huge.wav", "RIFF");
         std::filesystem::resize_file(oversized, 16 * 1024 * 1024 + 1);
 
@@ -399,7 +461,8 @@ TEST_SUITE("aplay_audio_player") {
         REQUIRE(WaitIdle(player));
         CHECK_FALSE(player.IsPlaying());
         CHECK(processes.Calls().back().command.arguments.back() == corrupt.string());
-        CHECK(HasMessage(logger.Entries(), oc::logging::Level::kWarn, "software volume fallback unavailable"));
+        CHECK(HasMessage(logger.Entries(), oc::logging::Level::kWarn,
+                         "software volume fallback unavailable: corrupt wav chunk size"));
 
         player.Play(oversized.string(), 50);
         REQUIRE(WaitIdle(player));

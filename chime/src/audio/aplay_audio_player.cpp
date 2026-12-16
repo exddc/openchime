@@ -412,28 +412,31 @@ AplayAudioPlayer::MixerSetResult AplayAudioPlayer::ApplyMixerVolume(int effectiv
         }
     }
 
+    const bool reprobing_after_cached_failure = cached_state == MixerState::kAvailable;
     const std::string_view skip_control =
-        cached_state == MixerState::kAvailable ? std::string_view(cached_control) : std::string_view{};
+        reprobing_after_cached_failure ? std::string_view(cached_control) : std::string_view{};
     const ProbeResult probe = ProbeMixerControls(runner_, effective_volume, skip_control, stop);
     if (probe.cancelled) {
         return {.cancelled = true};
     }
 
+    bool newly_unavailable = false;
     {
         std::lock_guard<std::mutex> lock(mixer_cache_mutex_);
         if (probe.success) {
             mixer_state_ = MixerState::kAvailable;
             cached_mixer_control_ = probe.control_name;
-        } else if (!probe.had_timeout) {
+        } else if (!probe.had_timeout && !reprobing_after_cached_failure) {
             mixer_state_ = MixerState::kUnavailable;
             cached_mixer_control_.clear();
+            newly_unavailable = true;
         }
     }
 
     if (probe.success) {
         return {.success = true, .control_name = probe.control_name};
     }
-    return {.newly_unavailable = true};
+    return {.newly_unavailable = newly_unavailable};
 }
 
 void AplayAudioPlayer::Play(const std::string &path, int volume_percent) {
