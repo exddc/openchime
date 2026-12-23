@@ -1,15 +1,18 @@
 #!/bin/sh
 
+OTA_COMMON_SH="${OTA_COMMON_SH:-/usr/local/sbin/ota-common.sh}"
+OTA_ROLLBACK_BIN="${OTA_ROLLBACK_BIN:-/usr/local/sbin/ota-rollback}"
+
 start() {
     printf "Starting ota-guard: "
 
-    if [ ! -f /usr/local/sbin/ota-common.sh ]; then
+    if [ ! -f "$OTA_COMMON_SH" ]; then
         echo "SKIP (missing ota-common)"
         return
     fi
 
-    # shellcheck disable=SC1091
-    . /usr/local/sbin/ota-common.sh
+    # shellcheck source=/dev/null
+    . "$OTA_COMMON_SH"
     ensure_ota_dirs
 
     if [ ! -f "$OTA_PENDING_FILE" ]; then
@@ -29,10 +32,15 @@ start() {
         return
     fi
 
-    if [ "$ATTEMPTS_LEFT" -le 1 ]; then
+    if [ "$ATTEMPTS_LEFT" -le 0 ]; then
+        PREVIOUS_SLOT="$(read_env_value "$OTA_PENDING_FILE" PREVIOUS_SLOT || true)"
+        if [ -z "$PREVIOUS_SLOT" ]; then
+            PREVIOUS_SLOT="A"
+        fi
         set_env_kv "$OTA_STATUS_FILE" LAST_RESULT "rollback_auto"
         set_env_kv "$OTA_STATUS_FILE" LAST_ERROR "attempts_exhausted_slot_${TARGET_SLOT}"
-        /usr/local/sbin/ota-rollback --slot "$(read_env_value "$OTA_PENDING_FILE" PREVIOUS_SLOT || echo A)" --no-reboot || true
+        "$OTA_ROLLBACK_BIN" --slot "$PREVIOUS_SLOT" --result rollback_auto --no-reboot || true
+        sync
         echo "ROLLBACK (attempts exhausted)"
         reboot -f
         return

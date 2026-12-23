@@ -1,16 +1,18 @@
 #!/bin/sh
 
 DAEMON="chime-webd"
-DAEMON_PATH="/usr/local/bin/chime-webd"
-LOGFILE="/var/log/chime-web.log"
-SUPERVISOR_PIDFILE="/var/run/chime-webd_supervisor.pid"
-RESTART_DELAY_SECONDS=2
+DAEMON_PATH="${DAEMON_PATH:-/usr/local/bin/chime-webd}"
+LOGFILE="${LOGFILE:-/var/log/chime-web.log}"
+SUPERVISOR_PIDFILE="${SUPERVISOR_PIDFILE:-/var/run/chime-webd_supervisor.pid}"
+RESTART_DELAY_SECONDS="${RESTART_DELAY_SECONDS:-2}"
+WEBD_DEFAULTS_FILE="${WEBD_DEFAULTS_FILE:-/etc/default/chime-webd}"
+SUPERVISOR_POLICY_SH="${SUPERVISOR_POLICY_SH:-/usr/local/sbin/chime-supervisor-policy.sh}"
 
 # shellcheck source=/dev/null
-[ -r /etc/default/chime-webd ] && . /etc/default/chime-webd
+[ -r "$WEBD_DEFAULTS_FILE" ] && . "$WEBD_DEFAULTS_FILE"
 
-# shellcheck disable=SC1091,SC2154
-. /usr/local/sbin/chime-supervisor-policy.sh
+# shellcheck source=/dev/null
+. "$SUPERVISOR_POLICY_SH"
 
 log_line() {
     echo "[$(date)] $*" >> "$LOGFILE"
@@ -53,11 +55,11 @@ start() {
         exit 1
     fi
 
-    mkdir -p "$(dirname "$LOGFILE")"
+    mkdir -p "$(dirname "$LOGFILE")" "$(dirname "$SUPERVISOR_PIDFILE")"
 
     (
         supervisor_loop
-    ) &
+    ) </dev/null >/dev/null 2>&1 &
 
     SUPERVISOR_PID=$!
     echo "$SUPERVISOR_PID" > "$SUPERVISOR_PIDFILE"
