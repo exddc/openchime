@@ -2,7 +2,7 @@
 
 Hardware specification for the Raspberry Pi Zero 2 W doorbell with Camera Module 3 Wide, I2S audio, two relays, one to four Kailh BOX buttons, and a sealed outdoor enclosure.
 
-Prototype architecture: the Juicer power board carries two encapsulated mains supplies inside a partitioned compartment; the Clicker key board carries the keys. Electrical and environmental qualification remain open; relay module qualification and antenna keep-out wait for enclosure design.
+The Juicer power board carries one isolated 12 V mains supply for the strike and an AP63300 buck regulator with its passives soldered directly to the board for the 5 V electronics. The mains input sits inside a partitioned compartment. The Clicker key board carries the keys. Electrical and environmental qualification remain open; relay module qualification and antenna keep-out wait for enclosure design.
 
 | Document | Owns |
 | --- | --- |
