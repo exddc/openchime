@@ -4,6 +4,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -234,6 +235,41 @@ std::string CertificateCommonName(const std::string &cert_path) {
     return CertificateSubject(cert_path, NID_commonName);
 }
 
+bool CertificateValidAt(const std::string &cert_path, std::time_t when) {
+    FILE *file = std::fopen(cert_path.c_str(), "r");
+    REQUIRE(file != nullptr);
+    X509 *cert = PEM_read_X509(file, nullptr, nullptr, nullptr);
+    std::fclose(file);
+    REQUIRE(cert != nullptr);
+    const bool valid =
+        X509_cmp_time(X509_get0_notBefore(cert), &when) < 0 && X509_cmp_time(X509_get0_notAfter(cert), &when) > 0;
+    X509_free(cert);
+    return valid;
+}
+
+void ReissueCertificate(const oc::http::TlsServerConfig &config, std::time_t issue_time) {
+    FILE *cert_file = std::fopen(config.cert_path.c_str(), "r");
+    REQUIRE(cert_file != nullptr);
+    X509 *cert = PEM_read_X509(cert_file, nullptr, nullptr, nullptr);
+    std::fclose(cert_file);
+    REQUIRE(cert != nullptr);
+    FILE *key_file = std::fopen(config.key_path.c_str(), "r");
+    REQUIRE(key_file != nullptr);
+    EVP_PKEY *key = PEM_read_PrivateKey(key_file, nullptr, nullptr, nullptr);
+    std::fclose(key_file);
+    REQUIRE(key != nullptr);
+
+    REQUIRE(X509_time_adj_ex(X509_getm_notBefore(cert), 0, 0, &issue_time) != nullptr);
+    REQUIRE(X509_time_adj_ex(X509_getm_notAfter(cert), 365 * 10, 0, &issue_time) != nullptr);
+    REQUIRE(X509_sign(cert, key, EVP_sha256()) != 0);
+    cert_file = std::fopen(config.cert_path.c_str(), "w");
+    REQUIRE(cert_file != nullptr);
+    CHECK(PEM_write_X509(cert_file, cert) == 1);
+    std::fclose(cert_file);
+    EVP_PKEY_free(key);
+    X509_free(cert);
+}
+
 std::string ReadFile(const std::string &path) {
     std::ifstream in(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
@@ -435,6 +471,33 @@ TEST_SUITE("tls_server") {
         const std::string first = ReadFile(config.cert_path);
         StartAndStop(logger, config);
         CHECK(ReadFile(config.cert_path) == first);
+    }
+
+    TEST_CASE("certificate generated before time sync is valid once the clock is set") {
+        const ScopedTempDir tmp;
+        NullLogger logger;
+        auto config = CertTestConfig(tmp.path(), "OpenChime", "chime.local");
+        config.now = [] { return std::time_t{30}; };
+        StartAndStop(logger, config);
+        CHECK(CertificateValidAt(config.cert_path, 1798761600));
+
+        const std::string first = ReadFile(config.cert_path);
+        config.now = [] { return std::time_t{1798761600}; };
+        StartAndStop(logger, config);
+        CHECK(ReadFile(config.cert_path) == first);
+    }
+
+    TEST_CASE("replaces a certificate issued in 1970 even before time sync") {
+        const ScopedTempDir tmp;
+        NullLogger logger;
+        auto config = CertTestConfig(tmp.path(), "OpenChime", "chime.local");
+        StartAndStop(logger, config);
+        ReissueCertificate(config, 30);
+        REQUIRE_FALSE(CertificateValidAt(config.cert_path, 1798761600));
+
+        config.now = [] { return std::time_t{30}; };
+        StartAndStop(logger, config);
+        CHECK(CertificateValidAt(config.cert_path, 1798761600));
     }
 
     TEST_CASE("keeps a certificate from another organization") {

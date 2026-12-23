@@ -31,6 +31,7 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <openssl/rand.h>
 #include <openssl/rsa.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
@@ -184,9 +185,13 @@ std::string SubjectText(X509 *cert, int nid) {
     return text;
 }
 
-// True for a certificate this server generated (self-signed, same organization) whose CN differs from common_name.
+// 2026-01-01T00:00:00Z. Devices without a real-time clock start in 1970 until time sync completes.
+constexpr std::time_t kEarliestIssueTime = 1767225600;
+
+// True for a certificate this server generated (self-signed, same organization) that has expired or whose CN differs
+// from common_name.
 bool IsStaleGeneratedCertificate(const std::string &cert_path, const std::string &organization,
-                                 const std::string &common_name) {
+                                 const std::string &common_name, std::time_t issue_time) {
     FILE *file = std::fopen(cert_path.c_str(), "r");
     if (file == nullptr) {
         return false;
@@ -198,12 +203,13 @@ bool IsStaleGeneratedCertificate(const std::string &cert_path, const std::string
     }
     return X509_check_issued(cert.get(), cert.get()) == X509_V_OK &&
            SubjectText(cert.get(), NID_organizationName) == organization &&
-           SubjectText(cert.get(), NID_commonName) != common_name;
+           (SubjectText(cert.get(), NID_commonName) != common_name ||
+            X509_cmp_time(X509_get0_notAfter(cert.get()), &issue_time) < 0);
 }
 
 bool GenerateSelfSignedCertificate(const std::string &cert_path, const std::string &key_path,
                                    const std::string &organization, const std::string &common_name,
-                                   std::string *error) {
+                                   std::time_t issue_time, std::string *error) {
     EvpPkeyCtxPtr keygen_ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
     if (!keygen_ctx) {
         if (error != nullptr) {
@@ -230,10 +236,12 @@ bool GenerateSelfSignedCertificate(const std::string &cert_path, const std::stri
         return false;
     }
 
-    if (X509_set_version(cert.get(), 2) != 1 ||
-        ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), static_cast<long>(std::time(nullptr))) != 1 ||
-        X509_gmtime_adj(X509_getm_notBefore(cert.get()), 0) == nullptr ||
-        X509_gmtime_adj(X509_getm_notAfter(cert.get()), 60L * 60L * 24L * 365L * 10L) == nullptr ||
+    std::uint64_t serial = 0;
+    if (RAND_bytes(reinterpret_cast<unsigned char *>(&serial), sizeof(serial)) != 1 ||
+        X509_set_version(cert.get(), 2) != 1 ||
+        ASN1_INTEGER_set_uint64(X509_get_serialNumber(cert.get()), serial) != 1 ||
+        X509_time_adj_ex(X509_getm_notBefore(cert.get()), 0, 0, &issue_time) == nullptr ||
+        X509_time_adj_ex(X509_getm_notAfter(cert.get()), 365 * 10, 0, &issue_time) == nullptr ||
         X509_set_pubkey(cert.get(), pkey.get()) != 1) {
         if (error != nullptr) {
             *error = "X509 initialization failed";
@@ -797,8 +805,10 @@ void TlsServer::HandleConnection(int client_fd) {
 bool TlsServer::EnsureTlsMaterial(std::string *error) const {
     const bool cert_exists = std::filesystem::exists(config_.cert_path);
     const bool key_exists = std::filesystem::exists(config_.key_path);
+    const std::time_t issue_time = std::max(config_.now(), kEarliestIssueTime);
     if (cert_exists && key_exists) {
-        if (!IsStaleGeneratedCertificate(config_.cert_path, config_.cert_organization, config_.cert_common_name)) {
+        if (!IsStaleGeneratedCertificate(config_.cert_path, config_.cert_organization, config_.cert_common_name,
+                                         issue_time)) {
             return true;
         }
         logger_.Info(config_.log_component, "regenerating TLS certificate for CN " + config_.cert_common_name);
@@ -828,7 +838,7 @@ bool TlsServer::EnsureTlsMaterial(std::string *error) const {
     }
 
     return GenerateSelfSignedCertificate(config_.cert_path, config_.key_path, config_.cert_organization,
-                                         config_.cert_common_name, error);
+                                         config_.cert_common_name, issue_time, error);
 }
 
 bool TlsServer::IsSlowRequest(const HttpRequest &request) const {

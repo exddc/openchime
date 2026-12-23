@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <ctime>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -33,6 +34,7 @@ struct TlsServerConfig {
     std::string cert_organization;
     std::string cert_common_name = "localhost";
     std::string log_component = "http";
+    std::function<std::time_t()> now = [] { return std::time(nullptr); };
     std::chrono::milliseconds request_timeout{kDefaultRequestTimeout};
 };
 
