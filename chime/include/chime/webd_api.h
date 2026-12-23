@@ -21,6 +21,8 @@ using oc::http::HttpResponse;
 using oc::http::HttpRouter;
 
 constexpr std::size_t kMaxJsonBodyBytes = 64 * 1024;
+constexpr std::size_t kMaxRingSoundFiles = 16;
+constexpr std::size_t kMaxRingSoundsTotalBytes = 16 * 1024 * 1024;
 
 class ApplyManager;
 class AuthStore;
@@ -63,7 +65,9 @@ class WebApi : public oc::http::ProductRoutes {
     std::string ring_sounds_dir_;
     std::string active_ring_sound_path_;
     HttpRouter router_;
-    std::mutex product_mutex_;
+    std::mutex config_mutex_;
+    std::mutex sounds_mutex_;
+    std::mutex wifi_scan_mutex_;
 };
 
 } // namespace chime::webd

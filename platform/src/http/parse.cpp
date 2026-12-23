@@ -4,10 +4,8 @@
 #include <array>
 #include <limits>
 #include <map>
-#include <sstream>
 #include <utility>
 
-#include "oc/config/kv_config.h"
 #include "oc/util/strings.h"
 
 namespace oc::http {
@@ -21,25 +19,75 @@ bool IsDigit(char c) {
     return c >= '0' && c <= '9';
 }
 
+bool IsTchar(char c) {
+    const auto u = static_cast<unsigned char>(c);
+    if ((u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9')) {
+        return true;
+    }
+    switch (c) {
+    case '!':
+    case '#':
+    case '$':
+    case '%':
+    case '&':
+    case '\'':
+    case '*':
+    case '+':
+    case '-':
+    case '.':
+    case '^':
+    case '_':
+    case '`':
+    case '|':
+    case '~':
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool ContainsNul(std::string_view value) {
     return value.find('\0') != std::string_view::npos;
 }
 
-bool HasUnsafeEncodedPath(const std::string &path) {
-    const std::string lowered = oc::util::ToLower(path);
+bool ContainsCrOrLf(std::string_view value) {
+    return value.find('\r') != std::string_view::npos || value.find('\n') != std::string_view::npos;
+}
+
+bool HasUnsafeHeaderChars(std::string_view value) {
+    for (const char c : value) {
+        if (c == '\r' || c == '\n' || c == '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string_view TrimOws(std::string_view value) {
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
+        value.remove_prefix(1);
+    }
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) {
+        value.remove_suffix(1);
+    }
+    return value;
+}
+
+bool HasUnsafeEncodedPath(std::string_view path) {
+    const std::string lowered = oc::util::ToLower(std::string(path));
     return lowered.find("%2e") != std::string::npos || lowered.find("%2f") != std::string::npos ||
            lowered.find("%5c") != std::string::npos || lowered.find("%00") != std::string::npos;
 }
 
-bool HasDotDotSegment(const std::string &path) {
+bool HasDotDotSegment(std::string_view path) {
     std::size_t start = 0;
     while (start <= path.size()) {
         const std::size_t slash = path.find('/', start);
-        const std::size_t end = slash == std::string::npos ? path.size() : slash;
+        const std::size_t end = slash == std::string_view::npos ? path.size() : slash;
         if (end - start == 2 && path[start] == '.' && path[start + 1] == '.') {
             return true;
         }
-        if (slash == std::string::npos) {
+        if (slash == std::string_view::npos) {
             break;
         }
         start = slash + 1;
@@ -47,7 +95,7 @@ bool HasDotDotSegment(const std::string &path) {
     return false;
 }
 
-bool IsSafeRequestPath(const std::string &path, std::string *error) {
+bool IsSafeRequestPath(std::string_view path, std::string *error) {
     if (path.empty() || path[0] != '/') {
         if (error != nullptr) {
             *error = "invalid path";
@@ -71,7 +119,7 @@ bool IsSafeRequestPath(const std::string &path, std::string *error) {
     return true;
 }
 
-bool ParseContentLengthValue(const std::string &text, std::size_t *value, std::string *error) {
+bool ParseContentLengthValue(std::string_view text, std::size_t *value, std::string *error) {
     if (value == nullptr || error == nullptr) {
         return false;
     }
@@ -100,10 +148,22 @@ bool ParseContentLengthValue(const std::string &text, std::size_t *value, std::s
     return true;
 }
 
-std::string StatusText(int code) {
+std::string_view StatusText(int code) {
     switch (code) {
     case 200:
         return "OK";
+    case 201:
+        return "Created";
+    case 202:
+        return "Accepted";
+    case 204:
+        return "No Content";
+    case 301:
+        return "Moved Permanently";
+    case 302:
+        return "Found";
+    case 304:
+        return "Not Modified";
     case 400:
         return "Bad Request";
     case 401:
@@ -114,6 +174,14 @@ std::string StatusText(int code) {
         return "Not Found";
     case 405:
         return "Method Not Allowed";
+    case 408:
+        return "Request Timeout";
+    case 409:
+        return "Conflict";
+    case 413:
+        return "Content Too Large";
+    case 414:
+        return "URI Too Long";
     case 415:
         return "Unsupported Media Type";
     case 429:
@@ -122,8 +190,14 @@ std::string StatusText(int code) {
         return "Internal Server Error";
     case 501:
         return "Not Implemented";
+    case 502:
+        return "Bad Gateway";
     case 503:
         return "Service Unavailable";
+    case 504:
+        return "Gateway Timeout";
+    case 507:
+        return "Insufficient Storage";
     default:
         return "Error";
     }
@@ -135,37 +209,39 @@ HttpParseResult ParseHeaderBlock(std::string_view header_blob) {
         result.error = "request too large";
         return result;
     }
-
-    std::istringstream header_stream{std::string(header_blob)};
-    std::string request_line;
-    if (!std::getline(header_stream, request_line)) {
+    if (ContainsNul(header_blob)) {
+        result.error = "invalid request";
+        return result;
+    }
+    if (header_blob.empty()) {
         result.error = "missing request line";
         return result;
     }
-    if (!request_line.empty() && request_line.back() == '\r') {
-        request_line.pop_back();
-    }
+
+    const std::size_t first_crlf = header_blob.find("\r\n");
+    const std::string_view request_line =
+        first_crlf == std::string_view::npos ? header_blob : header_blob.substr(0, first_crlf);
     if (request_line.size() > kMaxRequestLineBytes) {
         result.error = "request line too long";
         return result;
     }
-    if (ContainsNul(request_line)) {
+    if (ContainsCrOrLf(request_line)) {
         result.error = "invalid request line";
         return result;
     }
 
     const std::size_t first_space = request_line.find(' ');
     const std::size_t second_space =
-        first_space == std::string::npos ? std::string::npos : request_line.find(' ', first_space + 1);
-    if (first_space == std::string::npos || second_space == std::string::npos ||
-        request_line.find(' ', second_space + 1) != std::string::npos) {
+        first_space == std::string_view::npos ? std::string_view::npos : request_line.find(' ', first_space + 1);
+    if (first_space == std::string_view::npos || second_space == std::string_view::npos ||
+        request_line.find(' ', second_space + 1) != std::string_view::npos) {
         result.error = "invalid request line";
         return result;
     }
 
-    const std::string method = request_line.substr(0, first_space);
-    std::string path = request_line.substr(first_space + 1, second_space - first_space - 1);
-    const std::string version = request_line.substr(second_space + 1);
+    const std::string_view method = request_line.substr(0, first_space);
+    std::string_view path_view = request_line.substr(first_space + 1, second_space - first_space - 1);
+    const std::string_view version = request_line.substr(second_space + 1);
     if (method.empty() || method.size() > 16) {
         result.error = "invalid request line";
         return result;
@@ -181,55 +257,69 @@ HttpParseResult ParseHeaderBlock(std::string_view header_blob) {
         return result;
     }
 
-    const auto query = path.find('?');
-    if (query != std::string::npos) {
-        path = path.substr(0, query);
+    const auto query = path_view.find('?');
+    if (query != std::string_view::npos) {
+        path_view = path_view.substr(0, query);
     }
-    if (!IsSafeRequestPath(path, &result.error)) {
+    if (!IsSafeRequestPath(path_view, &result.error)) {
         return result;
     }
 
     std::map<std::string, std::string> headers;
-    std::string header_line;
     std::size_t header_count = 0;
-    while (std::getline(header_stream, header_line)) {
-        if (!header_line.empty() && header_line.back() == '\r') {
-            header_line.pop_back();
-        }
-        if (header_line.empty()) {
-            result.error = "invalid header";
-            return result;
-        }
-        if (header_line.size() > kMaxHeaderLineBytes) {
-            result.error = "header line too long";
-            return result;
-        }
-        if (!header_line.empty() && (header_line[0] == ' ' || header_line[0] == '\t')) {
-            result.error = "obsolete header folding is not supported";
-            return result;
-        }
-        const auto sep = header_line.find(':');
-        if (sep == std::string::npos || sep == 0) {
-            result.error = "invalid header";
-            return result;
-        }
-        ++header_count;
-        if (header_count > kMaxHeaderCount) {
-            result.error = "too many headers";
-            return result;
-        }
+    if (first_crlf != std::string_view::npos) {
+        std::size_t pos = first_crlf + 2;
+        while (pos <= header_blob.size()) {
+            const std::size_t next_crlf = header_blob.find("\r\n", pos);
+            const std::string_view header_line = next_crlf == std::string_view::npos
+                                                     ? header_blob.substr(pos)
+                                                     : header_blob.substr(pos, next_crlf - pos);
+            if (header_line.empty() || ContainsCrOrLf(header_line)) {
+                result.error = "invalid header";
+                return result;
+            }
+            if (header_line.size() > kMaxHeaderLineBytes) {
+                result.error = "header line too long";
+                return result;
+            }
+            if (header_line[0] == ' ' || header_line[0] == '\t') {
+                result.error = "obsolete header folding is not supported";
+                return result;
+            }
+            const std::size_t sep = header_line.find(':');
+            if (sep == std::string_view::npos || sep == 0) {
+                result.error = "invalid header";
+                return result;
+            }
+            const std::string_view raw_name = header_line.substr(0, sep);
+            for (const char c : raw_name) {
+                if (!IsTchar(c)) {
+                    result.error = "invalid header";
+                    return result;
+                }
+            }
+            ++header_count;
+            if (header_count > kMaxHeaderCount) {
+                result.error = "too many headers";
+                return result;
+            }
 
-        const std::string key = oc::util::ToLower(oc::config::trim(header_line.substr(0, sep)));
-        const std::string value = oc::config::trim(header_line.substr(sep + 1));
-        if (key.empty()) {
-            result.error = "invalid header";
-            return result;
+            std::string key;
+            key.reserve(raw_name.size());
+            for (const char c : raw_name) {
+                key.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+            }
+            const std::string value(TrimOws(header_line.substr(sep + 1)));
+            if (headers.find(key) != headers.end() && (key == "content-length" || key == "transfer-encoding")) {
+                result.error = "duplicate " + key + " header";
+                return result;
+            }
+            headers[std::move(key)] = value;
+            if (next_crlf == std::string_view::npos) {
+                break;
+            }
+            pos = next_crlf + 2;
         }
-        if (headers.find(key) != headers.end() && (key == "content-length" || key == "transfer-encoding")) {
-            result.error = "duplicate " + key + " header";
-            return result;
-        }
-        headers[key] = value;
     }
 
     const auto transfer_it = headers.find("transfer-encoding");
@@ -246,8 +336,8 @@ HttpParseResult ParseHeaderBlock(std::string_view header_blob) {
         }
     }
 
-    result.request.method = method;
-    result.request.path = std::move(path);
+    result.request.method.assign(method.data(), method.size());
+    result.request.path.assign(path_view.data(), path_view.size());
     result.content_length = content_length;
     const auto content_type_it = headers.find("content-type");
     result.request.has_content_type = content_type_it != headers.end();
@@ -265,11 +355,6 @@ bool IsSupportedHttpMethod(std::string_view method) {
 
 HttpParseResult ParseHttpRequest(std::string_view raw) {
     HttpParseResult result;
-    if (ContainsNul(raw)) {
-        result.error = "invalid request";
-        return result;
-    }
-
     const auto headers_end = raw.find("\r\n\r\n");
     if (headers_end == std::string_view::npos) {
         if (raw.size() >= kMaxHeaderBytes) {
@@ -301,7 +386,8 @@ HttpParseResult ParseHttpRequest(std::string_view raw) {
     return result;
 }
 
-bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *error) {
+bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *error,
+                     const HttpHeadersParsedFn &on_headers) {
     if (!read || request == nullptr || error == nullptr) {
         if (error != nullptr) {
             *error = "invalid reader";
@@ -311,6 +397,7 @@ bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *
 
     std::string data;
     data.reserve(2048);
+    std::array<char, 2048> buffer;
     std::size_t headers_end = std::string::npos;
     while (headers_end == std::string::npos) {
         if (data.size() >= kMaxHeaderBytes) {
@@ -318,16 +405,17 @@ bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *
             return false;
         }
 
-        std::array<char, 2048> buffer{};
         const std::size_t remaining = kMaxHeaderBytes - data.size();
         const std::size_t to_read = std::min(buffer.size(), remaining);
         const int bytes = read(buffer.data(), to_read);
-        if (bytes <= 0) {
+        if (bytes <= 0 || static_cast<std::size_t>(bytes) > to_read) {
             *error = "failed to read request";
             return false;
         }
+        const std::size_t prev_size = data.size();
         data.append(buffer.data(), static_cast<std::size_t>(bytes));
-        headers_end = data.find("\r\n\r\n");
+        const std::size_t search_from = prev_size >= 3 ? prev_size - 3 : 0;
+        headers_end = data.find("\r\n\r\n", search_from);
     }
 
     HttpParseResult parsed = ParseHeaderBlock(std::string_view(data).substr(0, headers_end));
@@ -338,11 +426,14 @@ bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *
 
     std::string body = data.substr(headers_end + 4);
     const std::size_t content_length = parsed.content_length;
+    if (on_headers) {
+        on_headers(content_length);
+    }
     while (body.size() < content_length) {
-        std::array<char, 2048> buffer{};
         const std::size_t remaining = content_length - body.size();
-        const int bytes = read(buffer.data(), std::min(buffer.size(), remaining));
-        if (bytes <= 0) {
+        const std::size_t to_read = std::min(buffer.size(), remaining);
+        const int bytes = read(buffer.data(), to_read);
+        if (bytes <= 0 || static_cast<std::size_t>(bytes) > to_read) {
             *error = "failed to read request body";
             return false;
         }
@@ -358,17 +449,38 @@ bool ReadHttpRequest(const HttpReadFn &read, HttpRequest *request, std::string *
 }
 
 std::string FormatHttpResponse(const HttpResponse &response) {
-    std::string raw;
-    raw += "HTTP/1.1 " + std::to_string(response.status) + " " + StatusText(response.status) + "\r\n";
-    raw += "Content-Type: " + response.content_type + "\r\n";
-    raw += "Content-Length: " + std::to_string(response.body.size()) + "\r\n";
-    raw += "Cache-Control: " + response.cache_control + "\r\n";
-    raw += "Connection: close\r\n";
+    const std::string_view status_text = StatusText(response.status);
+    const std::string_view content_type = HasUnsafeHeaderChars(response.content_type)
+                                              ? std::string_view("application/octet-stream")
+                                              : std::string_view(response.content_type);
+    const std::string_view cache_control = HasUnsafeHeaderChars(response.cache_control)
+                                               ? std::string_view("no-store")
+                                               : std::string_view(response.cache_control);
+    const std::string status_str = std::to_string(response.status);
+    const std::string content_length_str = std::to_string(response.body.size());
+
+    std::size_t reserve_bytes = 128 + status_str.size() + status_text.size() + content_type.size() +
+                                content_length_str.size() + cache_control.size() + response.body.size();
     for (const auto &cookie : response.set_cookies) {
-        raw += "Set-Cookie: " + cookie + "\r\n";
+        if (!HasUnsafeHeaderChars(cookie)) {
+            reserve_bytes += 14 + cookie.size();
+        }
     }
-    raw += "\r\n";
-    raw += response.body;
+
+    std::string raw;
+    raw.reserve(reserve_bytes);
+    raw.append("HTTP/1.1 ").append(status_str).append(" ").append(status_text).append("\r\n");
+    raw.append("Content-Type: ").append(content_type).append("\r\n");
+    raw.append("Content-Length: ").append(content_length_str).append("\r\n");
+    raw.append("Cache-Control: ").append(cache_control).append("\r\n");
+    raw.append("Connection: close\r\n");
+    for (const auto &cookie : response.set_cookies) {
+        if (!HasUnsafeHeaderChars(cookie)) {
+            raw.append("Set-Cookie: ").append(cookie).append("\r\n");
+        }
+    }
+    raw.append("\r\n");
+    raw.append(response.body);
     return raw;
 }
 

@@ -41,9 +41,34 @@ constexpr std::size_t kHashBytes = 32;
 constexpr std::size_t kTokenBytes = 32;
 constexpr std::size_t kPairingCodeLength = 8;
 constexpr std::size_t kMinPasswordBytes = 8;
-constexpr std::size_t kMaxPasswordBytes = 128;
 constexpr const char *kPairingAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 constexpr const char *kVerifierScheme = "pbkdf2-sha256";
+
+void CleanseString(std::string &value) {
+    if (!value.empty()) {
+        OPENSSL_cleanse(value.data(), value.size());
+        value.clear();
+    }
+}
+
+struct ScopedStringCleanse {
+    std::string *target = nullptr;
+    ~ScopedStringCleanse() {
+        if (target != nullptr) {
+            CleanseString(*target);
+        }
+    }
+};
+
+struct ScopedBufferCleanse {
+    void *data = nullptr;
+    std::size_t size = 0;
+    ~ScopedBufferCleanse() {
+        if (data != nullptr && size > 0) {
+            OPENSSL_cleanse(data, size);
+        }
+    }
+};
 
 std::string ToHex(const unsigned char *data, std::size_t length) {
     static const char *kDigits = "0123456789abcdef";
@@ -92,6 +117,7 @@ bool RandomBytes(unsigned char *data, std::size_t length) {
 
 std::string RandomHex(std::size_t byte_count) {
     std::vector<unsigned char> bytes(byte_count);
+    const ScopedBufferCleanse cleanse{bytes.data(), bytes.size()};
     if (!RandomBytes(bytes.data(), bytes.size())) {
         return "";
     }
@@ -100,6 +126,7 @@ std::string RandomHex(std::size_t byte_count) {
 
 std::string GeneratePairingCode() {
     unsigned char bytes[kPairingCodeLength];
+    const ScopedBufferCleanse cleanse{bytes, sizeof(bytes)};
     if (!RandomBytes(bytes, kPairingCodeLength)) {
         return "";
     }
@@ -127,6 +154,8 @@ bool ConstantTimeEqual(const std::string &left, const std::string &right) {
     const std::size_t size = left.size() < right.size() ? right.size() : left.size();
     std::string left_pad(size, '\0');
     std::string right_pad(size, '\0');
+    const ScopedStringCleanse cleanse_left{&left_pad};
+    const ScopedStringCleanse cleanse_right{&right_pad};
     if (!left.empty()) {
         std::copy(left.begin(), left.end(), left_pad.begin());
     }
@@ -140,24 +169,17 @@ bool ConstantTimeEqual(const std::string &left, const std::string &right) {
 std::string CookieValue(const std::string &header, const std::string &name) {
     std::size_t start = 0;
     while (start < header.size()) {
-        while (start < header.size() && (header[start] == ' ' || header[start] == ';')) {
-            ++start;
+        const std::size_t sep = header.find(';', start);
+        const std::size_t end = sep == std::string::npos ? header.size() : sep;
+        const std::string segment = header.substr(start, end - start);
+        const std::size_t eq = segment.find('=');
+        if (eq != std::string::npos) {
+            const std::string key = oc::config::trim(segment.substr(0, eq));
+            if (key == name) {
+                return oc::config::trim(segment.substr(eq + 1));
+            }
         }
-        if (start >= header.size()) {
-            break;
-        }
-        const std::size_t eq = header.find('=', start);
-        if (eq == std::string::npos) {
-            break;
-        }
-        const std::string key = oc::config::trim(header.substr(start, eq - start));
-        const std::size_t end = header.find(';', eq + 1);
-        const std::string value =
-            oc::config::trim(end == std::string::npos ? header.substr(eq + 1) : header.substr(eq + 1, end - eq - 1));
-        if (key == name) {
-            return value;
-        }
-        start = end == std::string::npos ? header.size() : end + 1;
+        start = sep == std::string::npos ? header.size() : sep + 1;
     }
     return "";
 }
@@ -181,6 +203,7 @@ bool DeriveKey(const std::string &password, const std::string &salt, int iterati
                           reinterpret_cast<const unsigned char *>(salt.data()), static_cast<int>(salt.size()),
                           iterations, EVP_sha256(), static_cast<int>(hash.size()),
                           reinterpret_cast<unsigned char *>(hash.data())) != 1) {
+        CleanseString(hash);
         return false;
     }
     *out = std::move(hash);
@@ -217,12 +240,13 @@ bool AuthStore::Ready() const {
 }
 
 bool AuthStore::IsPaired() const {
-    return oc::util::FileExists(VerifierPath());
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return paired_;
 }
 
 std::optional<std::string> AuthStore::UnpairedSetupSecret() const {
     const std::lock_guard<std::mutex> lock(mutex_);
-    if (IsPaired() || pairing_code_.empty()) {
+    if (paired_ || pairing_code_.empty()) {
         return std::nullopt;
     }
     return pairing_code_;
@@ -254,7 +278,7 @@ HttpResponse AuthStore::HandleStatus(const HttpRequest &request) {
     ReapLocked();
     const SessionView session = InspectLocked(request);
     return JsonHttpBody(200, JsonValue::Object({
-                                 {"paired", JsonValue::Bool(IsPaired())},
+                                 {"paired", JsonValue::Bool(paired_)},
                                  {"authenticated", JsonValue::Bool(session.authenticated)},
                              }));
 }
@@ -273,8 +297,10 @@ HttpResponse AuthStore::HandlePair(const HttpRequest &request) {
     }
 
     std::vector<ValidationError> errors;
-    const auto pairing_code = ReadRequiredString(parsed.value, "pairing_code", &errors);
-    const auto password = ReadRequiredString(parsed.value, "password", &errors);
+    auto pairing_code = ReadRequiredString(parsed.value, "pairing_code", &errors);
+    auto password = ReadRequiredString(parsed.value, "password", &errors);
+    const ScopedStringCleanse cleanse_code{pairing_code.has_value() ? &(*pairing_code) : nullptr};
+    const ScopedStringCleanse cleanse_password{password.has_value() ? &(*password) : nullptr};
     if (!errors.empty() || !pairing_code.has_value() || !password.has_value()) {
         return JsonHttpError(400, "validation_failed", "pairing_code and password are required");
     }
@@ -286,10 +312,11 @@ HttpResponse AuthStore::HandlePair(const HttpRequest &request) {
 
     const std::string client = ClientKey(request);
     std::string expected_code;
+    const ScopedStringCleanse cleanse_expected{&expected_code};
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         ReapLocked();
-        if (IsPaired()) {
+        if (paired_) {
             return JsonHttpError(403, "pairing_closed");
         }
         if (IsLimitedLocked(pair_attempts_, client)) {
@@ -308,6 +335,7 @@ HttpResponse AuthStore::HandlePair(const HttpRequest &request) {
     }
 
     std::string encoded;
+    const ScopedStringCleanse cleanse_encoded{&encoded};
     std::string write_error;
     if (!DeriveVerifierPayload(*password, &encoded, &write_error)) {
         logger_.Error("webd", "failed to write admin verifier");
@@ -316,7 +344,7 @@ HttpResponse AuthStore::HandlePair(const HttpRequest &request) {
 
     const std::lock_guard<std::mutex> lock(mutex_);
     ReapLocked();
-    if (IsPaired()) {
+    if (paired_) {
         return JsonHttpError(403, "pairing_closed");
     }
     if (!oc::util::AtomicWriteFile(VerifierPath(), encoded, kAuthFileMode, &write_error)) {
@@ -324,9 +352,10 @@ HttpResponse AuthStore::HandlePair(const HttpRequest &request) {
         return JsonHttpError(500, "pair_failed");
     }
 
+    paired_ = true;
     std::error_code ec;
     std::filesystem::remove(PairingPath(), ec);
-    pairing_code_.clear();
+    CleanseString(pairing_code_);
     pair_attempts_.clear();
     ResetAttempts(login_attempts_, client);
     const std::string session_id = CreateSessionLocked();
@@ -355,9 +384,13 @@ HttpResponse AuthStore::HandleLogin(const HttpRequest &request) {
     }
 
     std::vector<ValidationError> errors;
-    const auto password = ReadRequiredString(parsed.value, "password", &errors);
-    if (!errors.empty() || !password.has_value()) {
+    auto password = ReadRequiredString(parsed.value, "password", &errors);
+    const ScopedStringCleanse cleanse_password{password.has_value() ? &(*password) : nullptr};
+    if (!errors.empty() || !password.has_value() || password->empty()) {
         return JsonHttpError(400, "validation_failed", "password is required");
+    }
+    if (password->size() > kMaxPasswordBytes) {
+        return JsonHttpError(400, "validation_failed", "password must be at most 128 characters");
     }
 
     const std::string client = ClientKey(request);
@@ -372,6 +405,9 @@ HttpResponse AuthStore::HandleLogin(const HttpRequest &request) {
     const bool accepted = VerifyPassword(*password);
     const std::lock_guard<std::mutex> lock(mutex_);
     ReapLocked();
+    if (!paired_) {
+        return JsonHttpError(403, "unpaired");
+    }
     if (!accepted) {
         if (!AllowAttempt(login_attempts_, client)) {
             return JsonHttpError(429, "rate_limited");
@@ -398,7 +434,7 @@ HttpResponse AuthStore::HandleLogout(const HttpRequest &request) {
     }
     HttpResponse response = JsonHttpBody(200, JsonValue::Object({
                                                   {"ok", JsonValue::Bool(true)},
-                                                  {"paired", JsonValue::Bool(IsPaired())},
+                                                  {"paired", JsonValue::Bool(paired_)},
                                                   {"authenticated", JsonValue::Bool(false)},
                                               }));
     AttachClearedCookies(&response);
@@ -421,6 +457,7 @@ bool AuthStore::ClearAuthenticationState(std::string *error) {
         }
         return false;
     }
+    paired_ = oc::util::FileExists(VerifierPath());
     std::error_code pairing_ec;
     std::filesystem::remove(PairingPath(), pairing_ec);
     if (pairing_ec) {
@@ -430,13 +467,13 @@ bool AuthStore::ClearAuthenticationState(std::string *error) {
         return false;
     }
     sessions_.clear();
-    pairing_code_.clear();
+    CleanseString(pairing_code_);
     pair_attempts_.clear();
     login_attempts_.clear();
     if (!LoadOrCreatePairingSecret(error)) {
         return false;
     }
-    if (IsPaired()) {
+    if (paired_) {
         if (error != nullptr) {
             *error = "device is still paired after reset";
         }
@@ -485,11 +522,13 @@ bool AuthStore::EnsureAuthDirectory(std::string *error) const {
 
 bool AuthStore::Initialize(std::string *error) {
     const std::lock_guard<std::mutex> lock(mutex_);
+    const ScopedStringCleanse cleanse_bootstrap{&options_.bootstrap_password};
     if (!EnsureAuthDirectory(error)) {
         return false;
     }
-    if (IsPaired()) {
-        pairing_code_.clear();
+    paired_ = oc::util::FileExists(VerifierPath());
+    if (paired_) {
+        CleanseString(pairing_code_);
         std::error_code ec;
         std::filesystem::remove(PairingPath(), ec);
         return true;
@@ -504,7 +543,10 @@ bool AuthStore::Initialize(std::string *error) {
             logger_.Error("webd", "bootstrap pairing failed");
             return false;
         }
-        pairing_code_.clear();
+        paired_ = true;
+        CleanseString(pairing_code_);
+        std::error_code ec;
+        std::filesystem::remove(PairingPath(), ec);
         return true;
     }
     return LoadOrCreatePairingSecret(error);
@@ -538,6 +580,7 @@ bool AuthStore::DeriveVerifierPayload(const std::string &password, std::string *
         return false;
     }
     unsigned char salt_bytes[kSaltBytes];
+    const ScopedBufferCleanse cleanse_salt_bytes{salt_bytes, sizeof(salt_bytes)};
     if (!RandomBytes(salt_bytes, kSaltBytes)) {
         if (error != nullptr) {
             *error = "failed to generate salt";
@@ -545,7 +588,9 @@ bool AuthStore::DeriveVerifierPayload(const std::string &password, std::string *
         return false;
     }
     std::string salt(reinterpret_cast<const char *>(salt_bytes), kSaltBytes);
+    const ScopedStringCleanse cleanse_salt{&salt};
     std::string hash;
+    const ScopedStringCleanse cleanse_hash{&hash};
     if (!DeriveKey(password, salt, options_.pbkdf2_iterations, &hash)) {
         if (error != nullptr) {
             *error = "failed to derive verifier";
@@ -560,6 +605,7 @@ bool AuthStore::DeriveVerifierPayload(const std::string &password, std::string *
 
 bool AuthStore::WriteVerifier(const std::string &password, std::string *error) const {
     std::string encoded;
+    const ScopedStringCleanse cleanse_encoded{&encoded};
     if (!DeriveVerifierPayload(password, &encoded, error)) {
         return false;
     }
@@ -570,7 +616,8 @@ bool AuthStore::ReadVerifier(Verifier *verifier) const {
     if (verifier == nullptr) {
         return false;
     }
-    const std::string raw = oc::util::ReadTrimmedFile(VerifierPath());
+    std::string raw = oc::util::ReadTrimmedFile(VerifierPath());
+    const ScopedStringCleanse cleanse_raw{&raw};
     const std::size_t first = raw.find('$');
     const std::size_t second = first == std::string::npos ? std::string::npos : raw.find('$', first + 1);
     const std::size_t third = second == std::string::npos ? std::string::npos : raw.find('$', second + 1);
@@ -588,9 +635,13 @@ bool AuthStore::ReadVerifier(Verifier *verifier) const {
     std::string salt;
     std::string hash;
     if (!FromHex(raw.substr(second + 1, third - second - 1), &salt) || !FromHex(raw.substr(third + 1), &hash)) {
+        CleanseString(salt);
+        CleanseString(hash);
         return false;
     }
     if (salt.size() != kSaltBytes || hash.size() != kHashBytes) {
+        CleanseString(salt);
+        CleanseString(hash);
         return false;
     }
     verifier->iterations = static_cast<int>(iterations);
@@ -601,14 +652,19 @@ bool AuthStore::ReadVerifier(Verifier *verifier) const {
 
 bool AuthStore::VerifyPassword(const std::string &password) const {
     Verifier stored;
+    const ScopedStringCleanse cleanse_stored_salt{&stored.salt};
+    const ScopedStringCleanse cleanse_stored_hash{&stored.hash};
     const bool loaded = ReadVerifier(&stored);
     Verifier use = stored;
+    const ScopedStringCleanse cleanse_use_salt{&use.salt};
+    const ScopedStringCleanse cleanse_use_hash{&use.hash};
     if (!loaded) {
         use.iterations = options_.pbkdf2_iterations;
         use.salt.assign(kSaltBytes, '\0');
         use.hash.assign(kHashBytes, '\0');
     }
     std::string derived;
+    const ScopedStringCleanse cleanse_derived{&derived};
     if (!DeriveKey(password, use.salt, use.iterations, &derived)) {
         return false;
     }
@@ -617,8 +673,11 @@ bool AuthStore::VerifyPassword(const std::string &password) const {
 
 bool AuthStore::PairingCodeMatches(const std::string &provided, const std::string &expected) const {
     const bool have_secret = expected.size() == kPairingCodeLength;
-    const std::string compare = have_secret ? expected : std::string(kPairingCodeLength, 'X');
-    return have_secret && ConstantTimeEqual(NormalizePairingCode(provided), compare);
+    std::string compare = have_secret ? expected : std::string(kPairingCodeLength, 'X');
+    std::string normalized = NormalizePairingCode(provided);
+    const ScopedStringCleanse cleanse_compare{&compare};
+    const ScopedStringCleanse cleanse_normalized{&normalized};
+    return have_secret && ConstantTimeEqual(normalized, compare);
 }
 
 std::string AuthStore::ClientKey(const HttpRequest &request) const {

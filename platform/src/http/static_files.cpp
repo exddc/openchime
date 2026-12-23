@@ -1,7 +1,7 @@
 #include "oc/http/static_files.h"
 
+#include <cstddef>
 #include <fstream>
-#include <sstream>
 #include <utility>
 
 #include "oc/http/json_http.h"
@@ -9,6 +9,8 @@
 
 namespace oc::http {
 namespace {
+
+constexpr std::size_t kMaxStaticFileBytes = 16 * 1024 * 1024;
 
 std::string ContentTypeForPath(const std::filesystem::path &path) {
     const std::string extension = oc::util::ToLower(path.extension().string());
@@ -62,26 +64,57 @@ bool ReadFile(const std::filesystem::path &path, std::string *body) {
     if (body == nullptr) {
         return false;
     }
+    std::error_code ec;
+    const auto file_size = std::filesystem::file_size(path, ec);
+    if (ec || file_size > kMaxStaticFileBytes) {
+        return false;
+    }
+    const auto size = static_cast<std::size_t>(file_size);
+
     std::ifstream file(path, std::ios::binary);
     if (!file.is_open()) {
         return false;
     }
-    std::ostringstream stream;
-    stream << file.rdbuf();
-    *body = stream.str();
+
+    std::string buffer;
+    buffer.resize(size);
+    if (size > 0) {
+        file.read(buffer.data(), static_cast<std::streamsize>(size));
+        if (file.bad() || file.fail() || static_cast<std::size_t>(file.gcount()) != size) {
+            return false;
+        }
+    } else if (file.bad()) {
+        return false;
+    }
+
+    *body = std::move(buffer);
     return true;
 }
 
+std::filesystem::path StripTrailingSlash(const std::filesystem::path &path) {
+    std::filesystem::path normalized = path.lexically_normal();
+    while (normalized.has_relative_path() && normalized.filename().empty()) {
+        normalized = normalized.parent_path();
+    }
+    return normalized;
+}
+
 bool PathIsUnderRoot(const std::filesystem::path &root, const std::filesystem::path &candidate) {
-    const std::string root_text = root.lexically_normal().string();
-    const std::string candidate_text = candidate.lexically_normal().string();
-    if (candidate_text.size() < root_text.size()) {
+    const std::filesystem::path normalized_root = StripTrailingSlash(root);
+    const std::filesystem::path normalized_candidate = StripTrailingSlash(candidate);
+    if (normalized_root.empty() || normalized_candidate.empty()) {
         return false;
     }
-    if (candidate_text.compare(0, root_text.size(), root_text) != 0) {
+    const std::filesystem::path relative = normalized_candidate.lexically_relative(normalized_root);
+    if (relative.empty()) {
         return false;
     }
-    return candidate_text.size() == root_text.size() || candidate_text[root_text.size()] == '/';
+    for (const auto &part : relative) {
+        if (part == "..") {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace

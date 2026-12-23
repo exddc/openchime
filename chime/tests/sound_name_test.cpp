@@ -17,6 +17,8 @@ TEST_SUITE("sound_name") {
         CHECK_FALSE(chime::webd::IsSafeSoundName("/tmp/ring-x.wav"));
         CHECK_FALSE(chime::webd::IsSafeSoundName("ring-foo/bar.wav"));
         CHECK_FALSE(chime::webd::IsSafeSoundName("ring-foo\\bar.wav"));
+        CHECK_FALSE(chime::webd::IsSafeSoundName("ring-.wav"));
+        CHECK_FALSE(chime::webd::IsSafeSoundName("RING-.WAV"));
         CHECK_FALSE(chime::webd::IsSafeSoundName("ring-../x.wav"));
         CHECK_FALSE(chime::webd::IsSafeSoundName("ring-..wav"));
         CHECK_FALSE(chime::webd::IsSafeSoundName("ring-foo bar.wav"));

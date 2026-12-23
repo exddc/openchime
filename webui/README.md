@@ -13,10 +13,12 @@ cd webui
 bun install
 ```
 
-Run linting (Biome):
+Run typechecking, linting (Biome), and tests:
 
 ```bash
+bun run check
 bun run lint
+bun test
 ```
 
 ## Local Development
@@ -69,4 +71,4 @@ To update UI assets on a device that is already flashed, without rebuilding the 
 
 ## Styling
 
-Tailwind CSS is configured via the Vite plugin and imported in `src/app.css`.
+Styling uses plain CSS with custom properties and automatic light/dark mode (`prefers-color-scheme`) in `src/app.css`, with no CSS framework dependency.

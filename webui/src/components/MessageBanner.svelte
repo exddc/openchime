@@ -5,5 +5,13 @@
 </script>
 
 {#if text}
-  <div class:error={isError} class="message">{#if showSpinner}<span class="spinner" aria-hidden="true"></span>{/if}{text}</div>
+  <div
+    class="message"
+    class:error={isError}
+    role={isError ? "alert" : "status"}
+    aria-live={isError ? "assertive" : "polite"}
+  >
+    {#if showSpinner}<span class="spinner" aria-hidden="true"></span>{/if}
+    <span>{text}</span>
+  </div>
 {/if}
