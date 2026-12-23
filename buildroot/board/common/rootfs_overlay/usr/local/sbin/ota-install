@@ -134,8 +134,15 @@ if [ -n "$TARGET_SIZE_BYTES" ] && [ "$IMAGE_SIZE_BYTES" -gt "$TARGET_SIZE_BYTES"
     exit 1
 fi
 
+# A pending update would roll back to the slot that is about to be overwritten.
+drop_pending_update() {
+    rm -f "$OTA_PENDING_FILE"
+    sync
+}
+
 ota_log "writing firmware to inactive slot $TARGET_SLOT ($TARGET_DEVICE)"
 if [ "$IMAGE_PATH" = "-" ]; then
+    drop_pending_update
     dd of="$TARGET_DEVICE" bs=4M conv=fsync status=none
 else
     ACTUAL_SHA256="$(sha256sum "$IMAGE_PATH" | awk '{print $1}')"
@@ -145,6 +152,7 @@ else
         set_env_kv "$OTA_STATUS_FILE" LAST_ERROR "sha256_mismatch"
         exit 1
     fi
+    drop_pending_update
     dd if="$IMAGE_PATH" of="$TARGET_DEVICE" bs=4M conv=fsync status=none
 fi
 sync

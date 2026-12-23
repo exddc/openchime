@@ -75,7 +75,7 @@ Options:
   --version <v>     Override firmware version in manifest (default: OPENCHIME_OS_VERSION)
   --no-reboot       Stage update without reboot
   --wait-online     After reboot, wait for SSH and on-device OTA confirmation, then show
-                    ota-status; fail on rollback or timeout (DEPLOY_CONFIRM_TIMEOUT_SECONDS, default 180)
+                    ota-status; fail on rollback or timeout (DEPLOY_CONFIRM_TIMEOUT_SECONDS, default 600)
 EOF
 }
 
@@ -356,7 +356,7 @@ wait_for_ssh() {
 
 wait_for_ota_confirmation() {
     local host="$1"
-    local timeout_seconds="${2:-180}"
+    local timeout_seconds="${2:-600}"
     local poll_interval="${DEPLOY_POLL_INTERVAL_SECONDS:-2}"
     local elapsed=0
     local state=""
@@ -532,7 +532,7 @@ cmd_firmware() {
         fi
         log "Waiting for OTA health confirmation on device..."
         local confirmed=0
-        if wait_for_ota_confirmation "$host" "${DEPLOY_CONFIRM_TIMEOUT_SECONDS:-180}"; then
+        if wait_for_ota_confirmation "$host" "${DEPLOY_CONFIRM_TIMEOUT_SECONDS:-600}"; then
             confirmed=1
         fi
         log "Device is back online. OTA status:"

@@ -215,7 +215,58 @@ EOF
     [ -f "$confirm_log" ] || fail "start: background check did not run ota-confirm within 10s"
     assert_contains "$(cat "$log")" "confirmed pending update" "start background log"
 
-    echo "[test-ota-scripts] PASS: S99otaconfirm stability window and background start"
+    local mock_bin="$work/bin"
+    local reboot_log="$work/reboot.log"
+    local state_dir="$work/state"
+    mkdir -p "$mock_bin" "$state_dir"
+    printf '#!/bin/sh\necho "reboot $*" >> "%s"\n' "$reboot_log" > "$mock_bin/reboot"
+    printf '#!/bin/sh\nexit 0\n' > "$mock_bin/sync"
+    chmod +x "$mock_bin/reboot" "$mock_bin/sync"
+    echo "root=/dev/mmcblk0p3 rootwait" > "$work/proc_cmdline"
+
+    run_start_until_timeout() {
+        local script="$1"
+        local target_slot="$2"
+        local status_file="$3"
+        reset_case
+        rm -f "$reboot_log"
+        printf 'TARGET_SLOT=%s\nATTEMPTS_LEFT=2\n' "$target_slot" > "$pending"
+        set_states "$mock_chime" down
+        set_states "$mock_webd" down
+        env PATH="$mock_bin:$PATH" OTA_COMMON_SH="$OTA_COMMON" OTA_PROC_CMDLINE="$work/proc_cmdline" \
+            OTA_STATUS_FILE="$status_file" OTA_PENDING_FILE="$pending" OTA_CONFIRM_BIN="$mock_confirm" \
+            OTA_CONFIRM_LOG="$log" OTA_CONFIRM_POLL_SECONDS=1 OTA_CONFIRM_STABLE_SECONDS=1 \
+            OTA_CONFIRM_TIMEOUT_SECONDS=1 REBOOT_GRACE_SECONDS=0 \
+            CHIME_INIT="$mock_chime" WEBD_INIT="$mock_webd" \
+            /bin/sh "$script" start >/dev/null
+        local waited=0
+        while ! grep -Eq "not rebooting|rebooting to retry" "$log" 2>/dev/null && [ "$waited" -lt 10 ]; do
+            sleep 1
+            waited=$((waited + 1))
+        done
+        sleep 1
+    }
+
+    local script
+    for script in "$CHIME_S99OTACONFIRM" "$RING_S99OTACONFIRM"; do
+        rm -f "$state_dir/status.env"
+        run_start_until_timeout "$script" B "$state_dir/status.env"
+        [ -f "$reboot_log" ] || fail "$script timeout on pending slot: did not reboot"
+        assert_eq "$(cat "$reboot_log")" $'reboot \nreboot -f' "$script timeout reboot sequence"
+        assert_eq "$(read_kv "$state_dir/status.env" LAST_ERROR)" "confirm_timeout_slot_B" "$script timeout LAST_ERROR"
+        [ -f "$pending" ] || fail "$script timeout: pending.env was removed"
+
+        run_start_until_timeout "$script" A "$state_dir/status.env"
+        [ ! -f "$reboot_log" ] || fail "$script timeout on another slot: rebooted"
+        assert_contains "$(cat "$log")" "not rebooting" "$script timeout on another slot log"
+
+        : > "$work/not-a-dir"
+        run_start_until_timeout "$script" B "$work/not-a-dir/status.env"
+        [ ! -f "$reboot_log" ] || fail "$script timeout with unwritable state: rebooted"
+        assert_contains "$(cat "$log")" "not rebooting" "$script timeout with unwritable state log"
+    done
+
+    echo "[test-ota-scripts] PASS: S99otaconfirm stability window, background start, and timeout reboot"
 }
 
 test_s42otaguard_and_rollback() {
@@ -410,11 +461,26 @@ EOF
     assert_eq "$(read_kv "$status" LAST_ERROR)" "image_too_large" "oversized image LAST_ERROR"
     assert_eq "$(cat "$dev_b")" "UNCHANGED_B" "slot B untouched when image too large"
 
+    printf 'TARGET_SLOT=A\nPREVIOUS_SLOT=B\nATTEMPTS_LEFT=2\n' > "$pending"
     rc=0
     out="$(run_install --image - --size-bytes 4096 --sha256 "$img_sha" --version 0.3.7 --no-reboot < "$img" 2>&1)" || rc=$?
     [ "$rc" -ne 0 ] || fail "ota-install streaming succeeded when --size-bytes exceeded partition size"
     assert_contains "$out" "exceeds target partition" "streaming oversized image diagnostic"
     assert_eq "$(cat "$dev_b")" "UNCHANGED_B" "slot B untouched in streaming oversized check"
+
+    [ -f "$pending" ] || fail "rejected install cleared the pending update without writing"
+
+    echo "64" > "$sys_block/mmcblk0p3/size"
+    local mock_dd="$mock_bin/dd"
+    printf '#!/bin/sh\ncat > /dev/null\n[ ! -f "%s" ] || echo present > "%s"\nexit 1\n' \
+        "$pending" "$work/pending_during_write" > "$mock_dd"
+    chmod +x "$mock_dd"
+    rc=0
+    run_install --image - --size-bytes 4096 --sha256 "$img_sha" --version 0.3.7 --no-reboot < "$img" >/dev/null 2>&1 || rc=$?
+    rm -f "$mock_dd"
+    [ "$rc" -ne 0 ] || fail "ota-install succeeded when the write failed"
+    [ ! -f "$work/pending_during_write" ] || fail "pending update still present while overwriting its rollback slot"
+    [ ! -f "$pending" ] || fail "interrupted install left a pending update that rolls back to a damaged slot"
 
     echo "[test-ota-scripts] PASS: ota-install safety guards"
 }

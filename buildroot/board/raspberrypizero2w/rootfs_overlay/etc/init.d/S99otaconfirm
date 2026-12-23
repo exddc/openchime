@@ -1,6 +1,7 @@
 #!/bin/sh
 
 OTA_PENDING_FILE="${OTA_PENDING_FILE:-/data/ota/pending.env}"
+OTA_COMMON_SH="${OTA_COMMON_SH:-/usr/local/sbin/ota-common.sh}"
 OTA_CONFIRM_BIN="${OTA_CONFIRM_BIN:-/usr/local/sbin/ota-confirm}"
 OTA_CONFIRM_LOG="${OTA_CONFIRM_LOG:-/var/log/chime.log}"
 OTA_CONFIRM_POLL_SECONDS="${OTA_CONFIRM_POLL_SECONDS:-2}"
@@ -11,6 +12,8 @@ WEBD_INIT="${WEBD_INIT:-/etc/init.d/S45webd}"
 POLL_SECONDS_DEFAULT=2
 STABLE_SECONDS_DEFAULT=30
 TIMEOUT_SECONDS_DEFAULT=120
+REBOOT_GRACE_SECONDS="${REBOOT_GRACE_SECONDS:-30}"
+EXIT_TIMED_OUT=2
 
 is_non_negative_integer() {
     case "$1" in
@@ -97,7 +100,7 @@ confirm_when_stable() {
             fi
             log_line "WARN: services not stable within ${OTA_CONFIRM_TIMEOUT_SECONDS}s (${REASON}); update left pending"
             echo "WARN (timed out: ${REASON})"
-            return 1
+            return "$EXIT_TIMED_OUT"
         fi
 
         sleep "$OTA_CONFIRM_POLL_SECONDS"
@@ -106,6 +109,29 @@ confirm_when_stable() {
     log_line "pending update cleared before confirmation"
     echo "OK (no pending update)"
     return 0
+}
+
+# Rebooting is only safe while S42otaguard can count the boot: it skips other slots, and it
+# cannot decrement ATTEMPTS_LEFT when /data is not writable.
+record_failed_attempt() (
+    # shellcheck source=/dev/null
+    . "$OTA_COMMON_SH" || exit 1
+    TARGET_SLOT="$(read_env_value "$OTA_PENDING_FILE" TARGET_SLOT)" || exit 1
+    [ -n "$TARGET_SLOT" ] || exit 1
+    [ "$(current_slot)" = "$TARGET_SLOT" ] || exit 1
+    set_env_kv "$OTA_STATUS_FILE" LAST_ERROR "confirm_timeout_slot_${TARGET_SLOT}"
+)
+
+reboot_to_retry() {
+    if ! record_failed_attempt; then
+        log_line "WARN: not rebooting; this boot does not count against the pending update"
+        return
+    fi
+    log_line "rebooting to retry the pending update"
+    sync
+    reboot
+    sleep "$REBOOT_GRACE_SECONDS"
+    reboot -f
 }
 
 start() {
@@ -119,6 +145,9 @@ start() {
     (
         exec </dev/null >/dev/null 2>&1
         confirm_when_stable
+        if [ $? -eq "$EXIT_TIMED_OUT" ]; then
+            reboot_to_retry
+        fi
     ) &
     echo "OK (confirming in background)"
 }
